@@ -1,0 +1,67 @@
+{
+  "manifest_version": 3,
+  "name": "DeepScribe — 得到伴读导出（Dedao2PDF）",
+  "short_name": "DeepScribe",
+  "version": "1.0.0",
+  "description": "专为得到网页版（dedao.cn）打造的个人学习伴读与紧凑型 PDF / Markdown 导出侧边栏，支持断点续采、原图无损保留与 DeepSeek / Apple Vision 辅助整理，方便导入 NotebookLM 深度学习。",
+  "permissions": [
+    "sidePanel",
+    "storage",
+    "activeTab",
+    "tabs",
+    "downloads",
+    "scripting"
+  ],
+  "host_permissions": [
+    "https://dedao.cn/*",
+    "https://*.dedao.cn/*",
+    "https://api.deepseek.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "action": {
+    "default_title": "打开 DeepScribe — 得到伴读导出侧边栏",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://dedao.cn/*",
+        "https://*.dedao.cn/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "commands": {
+    "capture-current-page": {
+      "suggested_key": {
+        "default": "Alt+Shift+C",
+        "mac": "Alt+Shift+C"
+      },
+      "description": "立即采集当前得到书页"
+    },
+    "toggle-auto-capture": {
+      "suggested_key": {
+        "default": "Alt+Shift+S",
+        "mac": "Alt+Shift+S"
+      },
+      "description": "开始/暂停自动翻页采集"
+    }
+  }
+}

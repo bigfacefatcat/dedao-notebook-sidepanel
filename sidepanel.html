@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="sepia">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DeepScribe — 得到伴读导出</title>
+  <link rel="stylesheet" href="sidepanel.css" />
+</head>
+<body>
+  <div class="app">
+    <!-- Header -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">DS</span>
+        <div class="brand-text">
+          <span class="brand-name">DeepScribe</span>
+          <span class="brand-sub">得到伴读导出 · NotebookLM</span>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button id="btnRefresh" class="icon-btn" title="重新检测当前得到页面">↻</button>
+        <button id="btnTheme" class="icon-btn" title="切换纸张主题（羊皮纸 / 墨水白 / 夜读黑）">Aa</button>
+        <button id="btnSettings" class="icon-btn" title="压缩、DeepSeek 与本地桥接设置">⚙</button>
+      </div>
+    </header>
+
+    <!-- Status Banner -->
+    <section id="connectionBanner" class="banner banner-info">
+      <span class="dot"></span>
+      <span id="connectionText">正在检测得到网页（dedao.cn）...</span>
+    </section>
+
+    <!-- Active Book Card -->
+    <section class="card book-card">
+      <div class="book-head">
+        <input
+          id="bookTitleInput"
+          class="book-title-input"
+          type="text"
+          value=""
+          placeholder="打开得到电子书后自动识别书名..."
+          aria-label="书名"
+        />
+        <span id="progressBadge" class="badge hidden">--</span>
+      </div>
+      <div id="chapterLine" class="chapter-line">仅在 dedao.cn 个人已购页面本地运行 · 不上传任何书籍内容</div>
+
+      <div class="stats-row">
+        <div class="stat">
+          <span class="stat-val" id="statPages">0</span>
+          <span class="stat-lbl">已采页数</span>
+        </div>
+        <div class="stat">
+          <span class="stat-val" id="statSize">0 MB</span>
+          <span class="stat-lbl">预计 PDF 体积</span>
+        </div>
+        <div class="stat">
+          <span class="stat-val" id="statOcr">0</span>
+          <span class="stat-lbl">已含文字层</span>
+        </div>
+      </div>
+
+      <!-- Primary Capture Controls -->
+      <div class="capture-controls">
+        <button id="btnAutoCapture" class="btn btn-primary" disabled>
+          ▶ 开始自动翻页采集
+        </button>
+        <button id="btnCaptureOne" class="btn btn-secondary" disabled title="仅采集当前页（Alt+Shift+C）">
+          ＋ 单页补采
+        </button>
+      </div>
+
+      <div id="statusLog" class="status-log">准备就绪：请在左侧打开得到电子书，点击「开始自动翻页采集」。</div>
+    </section>
+
+    <!-- Export Card -->
+    <section class="card export-card">
+      <div class="section-header">
+        <h2>导出给 NotebookLM</h2>
+        <span id="bridgeBadge" class="pill pill-muted" title="检测 macOS 本地 Apple Vision 桥接 (127.0.0.1:18992)">
+          本地 OCR 未连接
+        </span>
+      </div>
+
+      <div class="export-grid">
+        <button id="btnExportPdf" class="btn btn-export" disabled>
+          <span class="btn-title">导出紧凑 PDF</span>
+          <span class="btn-desc">保留全部插图与排版 · 自动分卷</span>
+        </button>
+
+        <button id="btnExportSearchablePdf" class="btn btn-export" disabled>
+          <span class="btn-title">双层可搜索 PDF</span>
+          <span class="btn-desc">macOS Vision 离线 OCR 文字层</span>
+        </button>
+
+        <button id="btnExportMarkdown" class="btn btn-export" disabled>
+          <span class="btn-title">导出学习 Markdown</span>
+          <span class="btn-desc">纯文本 + 插图页索引 · 可选 DeepSeek 整理</span>
+        </button>
+
+        <button id="btnRunOcr" class="btn btn-export" disabled>
+          <span class="btn-title">批量本地 OCR</span>
+          <span class="btn-desc">为已采书页补全离线中文文字</span>
+        </button>
+      </div>
+
+      <div id="exportProgress" class="progress-wrap hidden">
+        <div class="progress-bar"><div id="exportProgressFill" class="progress-fill"></div></div>
+        <div id="exportProgressText" class="progress-text">正在封装 PDF...</div>
+      </div>
+    </section>
+
+    <!-- Captured Pages Strip -->
+    <section class="card pages-card">
+      <div class="section-header">
+        <h2>已采集书页 <span id="pagesCountLabel" class="muted-count">(0)</span></h2>
+        <div class="inline-actions">
+          <button id="btnToggleBooks" class="link-btn">书架管理</button>
+          <button id="btnClearBook" class="link-btn danger-link" disabled>清空本书</button>
+        </div>
+      </div>
+
+      <!-- Bookshelf Switcher (collapsible) -->
+      <div id="bookshelfPanel" class="bookshelf hidden"></div>
+
+      <!-- Page Thumbnails Grid -->
+      <div id="pagesGrid" class="pages-grid">
+        <div class="empty-state">
+          暂无采集页面。<br />
+          打开得到网页版电子书，即可自动续采或单页采集。
+        </div>
+      </div>
+    </section>
+
+    <!-- Settings Drawer Modal -->
+    <div id="settingsModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <div class="modal-backdrop" id="settingsBackdrop"></div>
+      <div class="modal-sheet">
+        <div class="modal-header">
+          <h3 id="settingsTitle">DeepScribe 设置</h3>
+          <button id="btnCloseSettings" class="icon-btn" aria-label="关闭">✕</button>
+        </div>
+
+        <div class="modal-body">
+          <div class="form-group">
+            <label for="optQualityPreset">PDF 体积与清晰度档位</label>
+            <select id="optQualityPreset">
+              <option value="compact">省体积（推荐 NotebookLM · 1100px / JPEG 68%）</option>
+              <option value="balanced">均衡高清（1280px / JPEG 78%）</option>
+              <option value="high">原画珍藏（1600px / JPEG 88%）</option>
+            </select>
+            <p class="help-text">全彩 JPEG 直封 PDF，保留所有书籍插图与图表；省体积档 300 页约 25–35 MB。</p>
+          </div>
+
+          <div class="form-row-checks">
+            <label class="checkbox-label">
+              <input type="checkbox" id="optTrimMargins" checked />
+              <span>自动裁切多余白边</span>
+            </label>
+            <label class="checkbox-label">
+              <input type="checkbox" id="optGrayscale" />
+              <span>灰度模式（纯文字书再省约 30% 体积）</span>
+            </label>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="form-group">
+              <label for="optTurnDelay">翻页间隔（秒）</label>
+              <input type="number" id="optTurnDelay" min="1.2" max="8" step="0.2" value="2.2" />
+            </div>
+            <div class="form-group">
+              <label for="optMaxPagesPerVol">自动分卷页数</label>
+              <input type="number" id="optMaxPagesPerVol" min="30" max="500" step="10" value="180" />
+            </div>
+          </div>
+
+          <hr class="divider" />
+
+          <div class="form-group">
+            <label for="optDeepSeekKey">DeepSeek API Key（可选，BYOK）</label>
+            <input type="password" id="optDeepSeekKey" placeholder="sk-..." autocomplete="off" />
+            <p class="help-text">仅保存在本机 <code>chrome.storage.local</code>，直连 <code>api.deepseek.com</code>，用于导出 Markdown 时用 DeepSeek 生成 NotebookLM 导读大纲与纠错整理。</p>
+          </div>
+
+          <div class="form-group">
+            <label for="optDeepSeekModel">DeepSeek 模型</label>
+            <select id="optDeepSeekModel">
+              <option value="deepseek-chat">deepseek-chat（极速整理，推荐）</option>
+              <option value="deepseek-reasoner">deepseek-reasoner（深度提炼）</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label class="checkbox-label">
+              <input type="checkbox" id="optUseDeepSeekOnMd" />
+              <span>导出 Markdown 时调用 DeepSeek 生成结构化导读摘要</span>
+            </label>
+          </div>
+
+          <hr class="divider" />
+
+          <div class="form-group">
+            <label for="optBridgeUrl">macOS 本地 Apple Vision 桥接地址</label>
+            <input type="text" id="optBridgeUrl" value="http://127.0.0.1:18992" />
+            <p class="help-text">本地增强版运行 <code>python3 tools/macos_ocr_bridge.py</code> 后可零成本离线中文 OCR 并生成双层可搜索 PDF。</p>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button id="btnSaveSettings" class="btn btn-primary">保存并生效</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Lightbox Preview -->
+    <div id="previewModal" class="modal hidden" role="dialog" aria-modal="true">
+      <div class="modal-backdrop" id="previewBackdrop"></div>
+      <div class="preview-sheet">
+        <div class="modal-header">
+          <h3 id="previewTitle">第 1 页</h3>
+          <button id="btnClosePreview" class="icon-btn">✕</button>
+        </div>
+        <div class="preview-body">
+          <img id="previewImage" alt="书页预览" />
+          <pre id="previewText" class="preview-text hidden"></pre>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="lib/storage-db.js"></script>
+  <script src="lib/pdf-builder.js"></script>
+  <script src="sidepanel.js"></script>
+</body>
+</html>

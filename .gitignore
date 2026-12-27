@@ -1,0 +1,6 @@
+.DS_Store
+dist/
+tools/.vision_ocr_bin
+__pycache__/
+*.pyc
+node_modules/
