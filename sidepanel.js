@@ -431,7 +431,7 @@
   // Viewport Crop Fallback Helper (for DOM or tainted canvas pages)
   // ---------------------------------------------------------------------------
 
-  function trimCanvasMarginsSidepanel(srcCanvas, pad = 26) {
+  function trimCanvasMarginsSidepanel(srcCanvas, pad = 36) {
     const w = srcCanvas.width;
     const h = srcCanvas.height;
     if (w < 120 || h < 120) return srcCanvas;
@@ -444,29 +444,14 @@
     const pctx = probe.getContext("2d", { willReadFrequently: true });
     pctx.drawImage(srcCanvas, 0, 0, sw, sh);
     const px = pctx.getImageData(0, 0, sw, sh).data;
-    const bgR = px[0], bgG = px[1], bgB = px[2];
-    const th = 16;
-    const isInk = (x, y) => {
-      const i = (y * sw + x) * 4;
-      return Math.abs(px[i] - bgR) > th || Math.abs(px[i + 1] - bgG) > th || Math.abs(px[i + 2] - bgB) > th;
-    };
-    let top = 0, bottom = sh - 1, left = 0, right = sw - 1;
-    tLoop: for (; top < sh; top++) for (let x = 0; x < sw; x++) if (isInk(x, top)) break tLoop;
-    if (top >= sh) return srcCanvas;
-    bLoop: for (; bottom > top; bottom--) for (let x = 0; x < sw; x++) if (isInk(x, bottom)) break bLoop;
-    lLoop: for (; left < sw; left++) for (let y = top; y <= bottom; y++) if (isInk(left, y)) break lLoop;
-    rLoop: for (; right > left; right--) for (let y = top; y <= bottom; y++) if (isInk(right, y)) break rLoop;
 
-    const cx = Math.max(0, Math.floor(left / scale) - pad);
-    const cy = Math.max(0, Math.floor(top / scale) - pad);
-    const cw = Math.min(w, Math.ceil((right + 1) / scale) + pad) - cx;
-    const ch = Math.min(h, Math.ceil((bottom + 1) / scale) + pad) - cy;
-    if (cw < w * 0.35 || ch < h * 0.2 || (cw > w * 0.96 && ch > h * 0.96)) return srcCanvas;
+    const box = DeepScribeCore.computeTrimBox(px, sw, sh, w, h, scale, pad);
+    if (!box.trimmed) return srcCanvas;
 
     const out = document.createElement("canvas");
-    out.width = cw;
-    out.height = ch;
-    out.getContext("2d").drawImage(srcCanvas, cx, cy, cw, ch, 0, 0, cw, ch);
+    out.width = box.cropW;
+    out.height = box.cropH;
+    out.getContext("2d").drawImage(srcCanvas, box.cropX, box.cropY, box.cropW, box.cropH, 0, 0, box.cropW, box.cropH);
     return out;
   }
 
@@ -474,13 +459,7 @@
     return new Promise((resolve, reject) => {
       const img = new Image();
       img.onload = () => {
-        const scaleX = viewportSize && viewportSize.width > 0 ? img.width / viewportSize.width : dpr;
-        const scaleY = viewportSize && viewportSize.height > 0 ? img.height / viewportSize.height : dpr;
-
-        const sx = Math.max(0, Math.round(rect.x * scaleX));
-        const sy = Math.max(0, Math.round(rect.y * scaleY));
-        const sw = Math.min(img.width - sx, Math.round(rect.width * scaleX));
-        const sh = Math.min(img.height - sy, Math.round(rect.height * scaleY));
+        const { sx, sy, sw, sh } = DeepScribeCore.computeCropRect(rect, img.width, img.height, dpr, viewportSize);
 
         const rawCanvas = document.createElement("canvas");
         rawCanvas.width = Math.max(1, sw);
@@ -521,51 +500,13 @@
           ctx.putImageData(idata, 0, 0);
         }
 
-        // Compute perceptual hash AND interiorInkRatio (center 80%x80% only, ignoring edge < > arrows & top bar!)
         const hashCanvas = document.createElement("canvas");
         hashCanvas.width = 32;
         hashCanvas.height = 32;
         const hctx = hashCanvas.getContext("2d", { willReadFrequently: true });
         hctx.drawImage(working, 0, 0, 32, 32);
         const hdata = hctx.getImageData(0, 0, 32, 32).data;
-        // Sample background color from center-top margin (x=16, y=1) to avoid corner artifacts
-        const bgIdx = (1 * 32 + 16) * 4;
-        const bgR = hdata[bgIdx], bgG = hdata[bgIdx + 1], bgB = hdata[bgIdx + 2];
-        let sum = 0;
-        let interiorInk = 0;
-        let interiorTotal = 0;
-        const lum = new Uint8Array(1024);
-        for (let y = 0; y < 32; y++) {
-          for (let x = 0; x < 32; x++) {
-            const p = y * 32 + x;
-            const i = p * 4;
-            const luma = (hdata[i] * 77 + hdata[i + 1] * 150 + hdata[i + 2] * 29) >> 8;
-            lum[p] = luma;
-            sum += luma;
-            // Strictly sample center 80% (x: 4..27, y: 4..27) so left/right arrows & top toast never fool blank detection
-            if (x >= 4 && x <= 27 && y >= 4 && y <= 27) {
-              interiorTotal++;
-              if (
-                Math.abs(hdata[i] - bgR) > 14 ||
-                Math.abs(hdata[i + 1] - bgG) > 14 ||
-                Math.abs(hdata[i + 2] - bgB) > 14
-              ) {
-                interiorInk++;
-              }
-            }
-          }
-        }
-        const inkRatio = interiorTotal > 0 ? interiorInk / interiorTotal : 0;
-        const avg = sum / 1024;
-        let hash = "";
-        for (let i = 0; i < 1024; i += 4) {
-          hash += (
-            (lum[i] < avg ? 8 : 0) |
-            (lum[i + 1] < avg ? 4 : 0) |
-            (lum[i + 2] < avg ? 2 : 0) |
-            (lum[i + 3] < avg ? 1 : 0)
-          ).toString(16);
-        }
+        const { inkRatio, hash } = DeepScribeCore.analyzeCenterInkAndHash(hdata);
 
         const dataUrl = working.toDataURL("image/jpeg", options.quality || 0.76);
         const base64Len = dataUrl.length - dataUrl.indexOf(",") - 1;
@@ -698,30 +639,15 @@
     };
   }
 
-  function isBlankFrame(imgResult) {
-    if (!imgResult) return true;
-    // Center 80%x80% has < 0.5% non-background ink -> blank page (even if edge < > arrows or top toast are visible)
-    if (typeof imgResult.inkRatio === "number" && imgResult.inkRatio < 0.005) {
-      return true;
-    }
-    return false;
-  }
-
   /**
-   * Wait until Dedao finishes loading AND the visual frame is completely stable:
-   * 1) Wait for DOM loading indicators to vanish, DOM mutations to quiet (550ms), and images to finish loading
-   * 2) Probe visual frames until:
-   *    - Not a blank loading frame (center 80% interior ink >= 0.5%)
-   *    - Differs from `previousHash` (when `requireNewPage` is true)
-   *    - Two consecutive probes 450ms apart match each other (dist <= 6), proving rendering/animations are 100% done!
-   * 3) NEVER returns a blank frame as settled, even after timeout.
+   * Wait until Dedao finishes loading AND the visual frame is completely stable.
+   * All state transitions are governed by the contract-verified `DeepScribeCore.evaluateProbeDecision`.
    */
   async function waitForSettledFrame(captureOpts, { previousHash = "", requireNewPage = false, maxWaitMs = 14000 } = {}) {
     const deadline = Date.now() + maxWaitMs;
     let lastProbeHash = "";
     let lastProbe = null;
 
-    // Stage 1: Wait for DOM loading/spinner/image settlement in content script
     setStatus("等待得到网页加载与排版落稳...");
     await chrome.runtime.sendMessage({
       type: "BG_SEND_TO_TAB",
@@ -732,7 +658,6 @@
       },
     }).catch(() => {});
 
-    // Stage 2: Visual 2-frame pixel stability check
     while (Date.now() < deadline) {
       if (state.stopRequested) {
         return { aborted: true };
@@ -740,47 +665,55 @@
 
       const probe = await probeCurrentFrame(captureOpts);
       lastProbe = probe;
-      const { imgResult, meta } = probe;
+      const decision = DeepScribeCore.evaluateProbeDecision({
+        imgResult: probe.imgResult,
+        endNoticeHit: Boolean(probe.meta && probe.meta.endNotice && probe.meta.endNotice.hit),
+        previousHash,
+        requireNewPage,
+        lastProbeHash,
+        timedOut: false,
+      });
 
-      // Immediately surface end-of-book / trial-end dialogs
-      if (meta && meta.endNotice && meta.endNotice.hit) {
-        return { settled: false, endNotice: meta.endNotice, probe };
+      if (decision.action === "stop_end_notice") {
+        return { settled: false, endNotice: probe.meta.endNotice, probe };
       }
-
-      // Guard 1: Hard blank-page detector (center 80% interior ink < 0.5%)
-      if (isBlankFrame(imgResult)) {
+      if (decision.action === "wait_blank") {
         lastProbeHash = "";
         setStatus("检测到阅读区空白（正在加载中），继续等待，绝不保存空白页...");
         await sleep(600);
         continue;
       }
-
-      // Guard 2: Still showing previous page (Dedao hasn't painted the turned page yet)
-      if (requireNewPage && previousHash && hammingDistanceHex(previousHash, imgResult.hash) <= 18) {
+      if (decision.action === "wait_turn") {
         lastProbeHash = "";
         setStatus("等待得到网页刷新下一页...");
         await sleep(500);
         continue;
       }
-
-      // Guard 3: Require 2 consecutive matching visual frames 450ms apart so animations/images are 100% settled
-      if (lastProbeHash && hammingDistanceHex(lastProbeHash, imgResult.hash) <= 6) {
+      if (decision.action === "accept") {
         return { settled: true, probe };
       }
-
-      lastProbeHash = imgResult.hash;
+      lastProbeHash = decision.nextLastProbeHash || probe.imgResult.hash;
       setStatus("确认画面渲染稳定...");
       await sleep(450);
     }
 
-    // Timeout reached: NEVER return a blank page as valid!
-    if (!lastProbe || isBlankFrame(lastProbe.imgResult)) {
+    // Timeout decision via verified contract state machine (NEVER accepts blank frames)
+    const finalDecision = DeepScribeCore.evaluateProbeDecision({
+      imgResult: lastProbe ? lastProbe.imgResult : null,
+      endNoticeHit: Boolean(lastProbe && lastProbe.meta && lastProbe.meta.endNotice && lastProbe.meta.endNotice.hit),
+      previousHash,
+      requireNewPage,
+      lastProbeHash,
+      timedOut: true,
+    });
+
+    if (finalDecision.action === "abort_blank_timeout") {
       return { settled: false, blankTimeout: true, probe: lastProbe };
     }
-    if (requireNewPage && previousHash && hammingDistanceHex(previousHash, lastProbe.imgResult.hash) <= 18) {
+    if (finalDecision.action === "retry_turn") {
       return { settled: false, duplicate: true, probe: lastProbe };
     }
-    return { settled: true, probe: lastProbe };
+    return { settled: Boolean(lastProbe), probe: lastProbe };
   }
 
   async function saveProbeToBook(probe) {

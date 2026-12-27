@@ -4,9 +4,15 @@ Package clean, synchronized dual-version release zips for DeepScribe:
   1. *-store.zip      — Clean Manifest V3 bundle for Chrome Web Store / Edge Add-ons & local unpacked install
   2. *-macos-full.zip — Same extension + optional macOS Apple Vision offline OCR & dual-layer PDF bridge
 
-Ensures zero compiled Mach-O binaries (.vision_ocr_bin), zero .DS_Store, and zero local clutter.
+Enforces the contract-first falsification gate BEFORE emitting any release zip:
+  - Runs JS syntax checks across all extension scripts
+  - Runs tests/test_pdf_builder.mjs and tests/test_contracts.mjs (fails hard on any regression)
+  - Ensures zero compiled Mach-O binaries (.vision_ocr_bin), zero .DS_Store, and zero local clutter.
 """
 import json
+import shutil
+import subprocess
+import sys
 import zipfile
 from pathlib import Path
 
@@ -26,6 +32,7 @@ STORE_FILES = [
     "sidepanel.js",
     "lib/pdf-builder.js",
     "lib/storage-db.js",
+    "lib/capture-core.js",
     "icons/icon16.png",
     "icons/icon32.png",
     "icons/icon48.png",
@@ -37,24 +44,56 @@ LOCAL_EXTRA_FILES = [
     "LICENSE",
     "PRIVACY.md",
     "docs/INSTALL_CN.md",
+    "docs/CONTRACTS.md",
     "tools/macos_ocr_bridge.py",
     "tools/vision_ocr.swift",
 ]
 
-store_zip_path = DIST / f"dedao-notebook-sidepanel-v{version}-store.zip"
-full_zip_path = DIST / f"dedao-notebook-sidepanel-v{version}-macos-full.zip"
 
-with zipfile.ZipFile(store_zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-    for rel in STORE_FILES:
-        p = ROOT / rel
-        assert p.exists(), f"Missing required store file: {rel}"
-        zf.write(p, arcname=rel)
+def run_release_verification_gate():
+    node = shutil.which("node")
+    if not node:
+        print("[WARN] node not found on PATH; skipping JS contract tests locally.")
+        return
 
-with zipfile.ZipFile(full_zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-    for rel in STORE_FILES + LOCAL_EXTRA_FILES:
-        p = ROOT / rel
-        assert p.exists(), f"Missing required release file: {rel}"
-        zf.write(p, arcname=rel)
+    js_files = [
+        "background.js",
+        "content.js",
+        "sidepanel.js",
+        "lib/pdf-builder.js",
+        "lib/storage-db.js",
+        "lib/capture-core.js",
+    ]
+    for rel in js_files:
+        subprocess.run([node, "--check", str(ROOT / rel)], check=True)
+    print("[OK] JS syntax gate passed")
 
-print(f"[OK] Store zip ({store_zip_path.stat().st_size} bytes): {store_zip_path}")
-print(f"[OK] Local/macOS full zip ({full_zip_path.stat().st_size} bytes): {full_zip_path}")
+    for test_rel in ("tests/test_pdf_builder.mjs", "tests/test_contracts.mjs"):
+        subprocess.run([node, str(ROOT / test_rel)], check=True)
+
+
+def main():
+    if "--skip-tests" not in sys.argv:
+        run_release_verification_gate()
+
+    store_zip_path = DIST / f"dedao-notebook-sidepanel-v{version}-store.zip"
+    full_zip_path = DIST / f"dedao-notebook-sidepanel-v{version}-macos-full.zip"
+
+    with zipfile.ZipFile(store_zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for rel in STORE_FILES:
+            p = ROOT / rel
+            assert p.exists(), f"Missing required store file: {rel}"
+            zf.write(p, arcname=rel)
+
+    with zipfile.ZipFile(full_zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for rel in STORE_FILES + LOCAL_EXTRA_FILES:
+            p = ROOT / rel
+            assert p.exists(), f"Missing required release file: {rel}"
+            zf.write(p, arcname=rel)
+
+    print(f"[OK] Store zip ({store_zip_path.stat().st_size} bytes): {store_zip_path}")
+    print(f"[OK] Local/macOS full zip ({full_zip_path.stat().st_size} bytes): {full_zip_path}")
+
+
+if __name__ == "__main__":
+    main()

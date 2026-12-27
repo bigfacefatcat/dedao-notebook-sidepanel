@@ -26,8 +26,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Run PDF Builder Unit Tests
-        run: node tests/test_pdf_builder.mjs
+      - name: Run Contract Falsification & PDF Tests
+        run: |
+          node tests/test_pdf_builder.mjs
+          node tests/test_contracts.mjs
 
       - name: Package Store & Local macOS Full Zips
         run: python3 scripts/package_release.py
