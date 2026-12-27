@@ -527,11 +527,7 @@
       payload: { type: "CAPTURE_PAGE", options: captureOpts },
     });
 
-    if (!res || !res.ok) {
-      throw new Error((res && res.error) || "页面采集失败");
-    }
-
-    if (res.meta) {
+    if (res && res.meta) {
       state.meta = res.meta;
       if (res.meta.progressText) {
         el.progressBadge.textContent = res.meta.progressText;
@@ -545,8 +541,11 @@
       }
     }
 
-    let imgResult;
-    if (res.mode === "canvas") {
+    let imgResult = null;
+    let extractedDomText = (res && res.text) || "";
+
+    // Path 1: Content script direct canvas capture
+    if (res && res.ok && res.mode === "canvas" && res.dataUrl) {
       imgResult = {
         dataUrl: res.dataUrl,
         width: res.width,
@@ -554,16 +553,64 @@
         byteLength: res.byteLength,
         hash: res.hash,
       };
-    } else {
-      const cap = await chrome.runtime.sendMessage({
+    }
+
+    // Path 2 (Primary for iframes / Shadow DOM / DOM-rendered Dedao books):
+    // MAIN-world all-frames extraction — requires ZERO <all_urls> or activeTab!
+    if (!imgResult) {
+      const mainRes = await chrome.runtime.sendMessage({
+        type: "BG_EXTRACT_MAIN_WORLD",
+        tabId: state.tabId,
+        options: captureOpts,
+      });
+      if (mainRes && mainRes.ok && mainRes.dataUrl) {
+        imgResult = {
+          dataUrl: mainRes.dataUrl,
+          width: mainRes.width,
+          height: mainRes.height,
+          byteLength: mainRes.byteLength,
+          hash: mainRes.hash,
+        };
+        if (!extractedDomText && mainRes.text) {
+          extractedDomText = mainRes.text;
+        }
+      }
+    }
+
+    // Path 3 (Last-resort fallback): captureVisibleTab with optional permission check
+    if (!imgResult) {
+      let cap = await chrome.runtime.sendMessage({
         type: "BG_CAPTURE_VISIBLE_TAB",
         windowId: state.windowId,
         quality: preset.quality,
       });
+
       if (!cap || !cap.ok) {
-        throw new Error((cap && cap.error) || "可见区域截屏失败");
+        const errMsg = (cap && cap.error) || "";
+        if (errMsg.includes("activeTab") || errMsg.includes("<all_urls>")) {
+          // Request optional <all_urls> permission once on user gesture so captureVisibleTab succeeds
+          const granted = await chrome.permissions.request({ origins: ["<all_urls>"] }).catch(() => false);
+          if (granted) {
+            cap = await chrome.runtime.sendMessage({
+              type: "BG_CAPTURE_VISIBLE_TAB",
+              windowId: state.windowId,
+              quality: preset.quality,
+            });
+          } else {
+            throw new Error(
+              "当前书页使用了受保护画布，需要点击浏览器弹窗「允许」截屏兜底权限，或确认已打开具体书籍阅读页。"
+            );
+          }
+        }
       }
-      imgResult = await cropViewportScreenshot(cap.dataUrl, res.rect, res.dpr || 1, captureOpts);
+
+      if (!cap || !cap.ok) {
+        throw new Error((cap && cap.error) || "页面采集失败，请刷新得到阅读页后重试");
+      }
+
+      const fallbackRect = (res && res.rect) || { x: 0, y: 0, width: 1200, height: 900 };
+      const fallbackDpr = (res && res.dpr) || 1;
+      imgResult = await cropViewportScreenshot(cap.dataUrl, fallbackRect, fallbackDpr, captureOpts);
     }
 
     // Perceptual duplicate detection against last captured page
@@ -571,12 +618,12 @@
     if (!skipDuplicateCheck && lastPage && lastPage.hash) {
       const dist = hammingDistanceHex(lastPage.hash, imgResult.hash);
       if (dist <= 18) {
-        return { duplicate: true, endNotice: res.meta && res.meta.endNotice };
+        return { duplicate: true, endNotice: res && res.meta && res.meta.endNotice };
       }
     }
 
     // Optional instant offline OCR if local macOS Apple Vision bridge is online
-    let pageText = res.text || "";
+    let pageText = extractedDomText;
     let ocrSource = pageText ? "dom" : "";
     if (!pageText && state.bridgeOnline) {
       try {
@@ -592,10 +639,10 @@
 
     const record = await DeepScribeDB.addPage({
       bookId: state.currentBookId,
-      bookTitle: el.bookTitleInput.value.trim() || (res.meta && res.meta.title) || "得到电子书",
-      url: res.meta ? res.meta.url : "",
-      chapter: res.meta ? res.meta.chapter : "",
-      progressText: res.meta ? res.meta.progressText : "",
+      bookTitle: el.bookTitleInput.value.trim() || (res && res.meta && res.meta.title) || "得到电子书",
+      url: res && res.meta ? res.meta.url : "",
+      chapter: res && res.meta ? res.meta.chapter : "",
+      progressText: res && res.meta ? res.meta.progressText : "",
       hash: imgResult.hash,
       dataUrl: imgResult.dataUrl,
       byteLength: imgResult.byteLength,
@@ -609,7 +656,7 @@
     renderBookStats();
     renderPagesGrid();
     el.pagesGrid.scrollTop = el.pagesGrid.scrollHeight;
-    return { duplicate: false, record, endNotice: res.meta && res.meta.endNotice };
+    return { duplicate: false, record, endNotice: res && res.meta && res.meta.endNotice };
   }
 
   async function toggleAutoCapture() {
@@ -651,11 +698,11 @@
 
         if (state.stopRequested) break;
 
-        // Trigger gentle page turn
+        // Trigger gentle page turn across all frames (handles iframe readers too)
         await chrome.runtime.sendMessage({
-          type: "BG_SEND_TO_TAB",
+          type: "BG_TURN_PAGE_ALL_FRAMES",
           tabId: state.tabId,
-          payload: { type: "TURN_PAGE", direction: "next" },
+          direction: "next",
         });
 
         // Human-like jitter (+0 to +650ms) so page finishes rendering smoothly
