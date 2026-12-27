@@ -769,11 +769,16 @@
 
         if (res.duplicate) {
           consecutiveDupes++;
-          if (consecutiveDupes >= 2) {
-            setStatus(`连续 2 次翻页画面未变化，判断已到达末尾，共采集 ${state.pages.length} 页。`);
+          if (consecutiveDupes >= 4) {
+            setStatus(`连续 4 次翻页/切章画面均未变化，判断已到达末尾，共采集 ${state.pages.length} 页。`);
             break;
           }
-          setStatus("翻页后画面尚未更新，稍候重试一次...");
+          const retryHints = [
+            "翻页后画面尚未更新，正在尝试点击「下一章」/右侧翻页区...",
+            "仍在当前页，尝试向下滚动或等待章节加载...",
+            "等待慢速章节渲染并最后重试一次翻页...",
+          ];
+          setStatus(retryHints[consecutiveDupes - 1] || "正在重试翻页...");
         } else {
           consecutiveDupes = 0;
           setStatus(`已采集第 ${res.record.pageNumber} 页（累计 ${formatMB(state.pages.reduce((s, p) => s + p.byteLength, 0))}）...`);
@@ -781,16 +786,18 @@
 
         if (state.stopRequested) break;
 
-        // Trigger gentle page turn across all frames (handles iframe readers too)
+        // Trigger gentle page turn across all frames, escalating on retries (0=normal, 1=next-chapter/edge, 2=scroll, 3=retry)
         await chrome.runtime.sendMessage({
           type: "BG_TURN_PAGE_ALL_FRAMES",
           tabId: state.tabId,
           direction: "next",
+          level: consecutiveDupes,
         });
 
-        // Human-like jitter (+0 to +650ms) so page finishes rendering smoothly
+        // Human-like jitter (+0 to +650ms); add extra buffer during chapter-transition retries
         const jitter = Math.floor(Math.random() * 650);
-        const totalWait = baseDelayMs + jitter;
+        const retryExtra = consecutiveDupes > 0 ? 1500 : 0;
+        const totalWait = baseDelayMs + jitter + retryExtra;
         const step = 200;
         for (let elapsed = 0; elapsed < totalWait; elapsed += step) {
           if (state.stopRequested) break;

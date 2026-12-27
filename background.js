@@ -279,11 +279,15 @@ async function extractDedaoPageInMainWorld(options) {
 }
 
 /**
- * Dispatch page turn in MAIN world across all frames so iframe-hosted readers
- * also receive ArrowRight / button click reliably.
+ * Dispatch page turn in MAIN world across all frames with smart escalation:
+ * - level 0 (normal): explicit next-page button OR ArrowRight key
+ * - level 1 (retry 1): next-chapter button ("下一章") OR PageDown OR right-edge click
+ * - level 2 (retry 2): vertical scroll on reading container (for scroll-mode books)
+ * - level 3 (retry 3): combined ArrowRight + right-edge click after slow chapter load
  */
-function turnPageInMainWorld(direction) {
+function turnPageInMainWorld(direction, level) {
   const isPrev = direction === "prev";
+  const esc = Number(level) || 0;
   const key = isPrev ? "ArrowLeft" : "ArrowRight";
   const keyCode = isPrev ? 37 : 39;
 
@@ -292,36 +296,111 @@ function turnPageInMainWorld(direction) {
     const st = window.getComputedStyle(el);
     if (st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity) === 0) return false;
     const r = el.getBoundingClientRect();
-    return r.width > 8 && r.height > 8;
+    return r.width > 8 && r.height > 8 && r.bottom > 0 && r.top < window.innerHeight;
   };
 
-  const selectors = isPrev
+  function clickBySelectors(selectors) {
+    for (const sel of selectors) {
+      const btn = document.querySelector(sel);
+      if (btn && isVis(btn) && !btn.disabled) {
+        btn.click();
+        return { ok: true, method: "button", selector: sel };
+      }
+    }
+    return null;
+  }
+
+  function clickByLabels(labels) {
+    const nodes = document.querySelectorAll("button, [role='button'], a, span, div");
+    for (const b of nodes) {
+      if (b.children.length > 2) continue;
+      const label = (b.textContent || "").replace(/\s+/g, " ").trim();
+      if (labels.includes(label) && isVis(b)) {
+        b.click();
+        return { ok: true, method: "label", label };
+      }
+    }
+    return null;
+  }
+
+  function sendKey(k, code) {
+    const downEv = new KeyboardEvent("keydown", { key: k, code: k, keyCode: code, which: code, bubbles: true, cancelable: true });
+    const upEv = new KeyboardEvent("keyup", { key: k, code: k, keyCode: code, which: code, bubbles: true, cancelable: true });
+    (document.activeElement || document.body || document).dispatchEvent(downEv);
+    document.dispatchEvent(downEv);
+    window.dispatchEvent(downEv);
+    (document.activeElement || document.body || document).dispatchEvent(upEv);
+  }
+
+  function tryScrollDown() {
+    const candidates = [
+      document.querySelector(".reader-content"),
+      document.querySelector(".ebook-reader-content"),
+      document.querySelector(".renderTargetContainer"),
+      document.querySelector("[class*='readerContent']"),
+      document.querySelector("[class*='reader-body']"),
+      document.scrollingElement,
+      document.documentElement,
+    ].filter(Boolean);
+
+    for (const el of candidates) {
+      if (el.scrollHeight > el.clientHeight + 30) {
+        const remaining = el.scrollHeight - (el.scrollTop + el.clientHeight);
+        if (remaining > 15) {
+          const step = Math.round(el.clientHeight * 0.86);
+          el.scrollBy({ top: isPrev ? -step : step, behavior: "instant" });
+          return { ok: true, method: "scroll", remaining };
+        }
+      }
+    }
+    return null;
+  }
+
+  function clickReaderEdge() {
+    const x = Math.round(window.innerWidth * (isPrev ? 0.08 : 0.92));
+    const y = Math.round(window.innerHeight * 0.5);
+    const target = document.elementFromPoint(x, y);
+    if (target) {
+      target.dispatchEvent(new MouseEvent("mousedown", { clientX: x, clientY: y, bubbles: true }));
+      target.dispatchEvent(new MouseEvent("mouseup", { clientX: x, clientY: y, bubbles: true }));
+      target.dispatchEvent(new MouseEvent("click", { clientX: x, clientY: y, bubbles: true }));
+      return { ok: true, method: "edge_click", x, y };
+    }
+    return null;
+  }
+
+  // Level 2: Scroll-mode fallback (before giving up)
+  if (esc === 2) {
+    const scrolled = tryScrollDown();
+    if (scrolled) return scrolled;
+  }
+
+  // Level 1+: Explicitly look for "下一章" / next-chapter buttons first
+  if (esc >= 1) {
+    const chapSelectors = isPrev
+      ? [".prev-chapter", "[class*='prevChapter']", "[class*='chapter-prev']", "[aria-label*='上一章']", "[title*='上一章']"]
+      : [".next-chapter", "[class*='nextChapter']", "[class*='chapter-next']", "[aria-label*='下一章']", "[title*='下一章']"];
+    const chapHit = clickBySelectors(chapSelectors) || clickByLabels(isPrev ? ["上一章"] : ["下一章"]);
+    if (chapHit) return chapHit;
+  }
+
+  // Level 0+: Standard next/prev page button
+  const pageSelectors = isPrev
     ? ["button[aria-label*='上一页']", "[title*='上一页']", ".reader-prev-btn", ".prev-page", "[class*='prevPage']", "[class*='page-prev']"]
     : ["button[aria-label*='下一页']", "[title*='下一页']", ".reader-next-btn", ".next-page", "[class*='nextPage']", "[class*='page-next']"];
+  const pageHit = clickBySelectors(pageSelectors) || clickByLabels(isPrev ? ["上一页"] : ["下一页"]);
+  if (pageHit) return pageHit;
 
-  for (const sel of selectors) {
-    const btn = document.querySelector(sel);
-    if (btn && isVis(btn) && !btn.disabled) {
-      btn.click();
-      return { ok: true, method: "button", selector: sel };
-    }
+  // Level 1+: Try PageDown + right-edge click
+  if (esc >= 1) {
+    sendKey(isPrev ? "PageUp" : "PageDown", isPrev ? 33 : 34);
+    clickReaderEdge();
+    sendKey(key, keyCode);
+    return { ok: true, method: "escalated_key_and_edge", level: esc };
   }
 
-  const targetLabels = isPrev ? ["上一页", "上一章"] : ["下一页", "下一章"];
-  for (const b of document.querySelectorAll("button, [role='button'], a")) {
-    const label = (b.textContent || "").replace(/\s+/g, " ").trim();
-    if (targetLabels.includes(label) && isVis(b)) {
-      b.click();
-      return { ok: true, method: "label", label };
-    }
-  }
-
-  const downEv = new KeyboardEvent("keydown", { key, code: key, keyCode, which: keyCode, bubbles: true, cancelable: true });
-  const upEv = new KeyboardEvent("keyup", { key, code: key, keyCode, which: keyCode, bubbles: true, cancelable: true });
-  (document.activeElement || document.body || document).dispatchEvent(downEv);
-  document.dispatchEvent(downEv);
-  window.dispatchEvent(downEv);
-  (document.activeElement || document.body || document).dispatchEvent(upEv);
+  // Default Level 0: Keyboard ArrowRight / ArrowLeft
+  sendKey(key, keyCode);
   return { ok: true, method: "keyboard", key };
 }
 
@@ -384,7 +463,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           target: { tabId: msg.tabId, allFrames: true },
           world: "MAIN",
           func: turnPageInMainWorld,
-          args: [msg.direction || "next"],
+          args: [msg.direction || "next", msg.level || 0],
         });
         sendResponse({ ok: true, frames: (results || []).length });
       } catch (err) {
