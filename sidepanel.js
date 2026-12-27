@@ -585,23 +585,10 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Core Capture Pipeline
+  // Core Capture Pipeline (DOM Settle + 2-Frame Visual Stability Gate)
   // ---------------------------------------------------------------------------
 
-  async function captureOnce({ skipDuplicateCheck = false, retryBlank = true } = {}) {
-    if (!state.tabId) {
-      await refreshDedaoConnection();
-      if (!state.tabId) throw new Error("未检测到得到网页标签页");
-    }
-
-    const preset = QUALITY_PRESETS[state.settings.qualityPreset] || QUALITY_PRESETS.compact;
-    const captureOpts = {
-      maxWidth: preset.maxWidth,
-      quality: preset.quality,
-      trimMargins: state.settings.trimMargins,
-      grayscale: state.settings.grayscale,
-    };
-
+  async function probeCurrentFrame(captureOpts) {
     const res = await chrome.runtime.sendMessage({
       type: "BG_SEND_TO_TAB",
       tabId: state.tabId,
@@ -664,7 +651,7 @@
       const cap = await chrome.runtime.sendMessage({
         type: "BG_CAPTURE_VISIBLE_TAB",
         windowId: state.windowId,
-        quality: preset.quality,
+        quality: captureOpts.quality,
       });
 
       if (!cap || !cap.ok) {
@@ -680,26 +667,92 @@
       const fallbackRect = (res && res.rect) || { x: 0, y: 0, width: 1200, height: 900 };
       const fallbackDpr = (res && res.dpr) || 1;
       imgResult = await cropViewportScreenshot(cap.dataUrl, fallbackRect, fallbackDpr, captureOpts);
-
-      // Blank-page transition guard: if page is still blank/loading, wait once and re-capture
-      if (retryBlank && typeof imgResult.inkRatio === "number" && imgResult.inkRatio < 0.0025) {
-        setStatus("检测到页面正在加载（空白过渡帧），等待 1 秒后重试...");
-        await sleep(1000);
-        return captureOnce({ skipDuplicateCheck, retryBlank: false });
-      }
     }
 
-    // Perceptual duplicate detection against last captured page
-    const lastPage = state.pages[state.pages.length - 1];
-    if (!skipDuplicateCheck && lastPage && lastPage.hash) {
-      const dist = hammingDistanceHex(lastPage.hash, imgResult.hash);
-      if (dist <= 18) {
-        return { duplicate: true, endNotice: res && res.meta && res.meta.endNotice };
+    return {
+      imgResult,
+      meta: res && res.meta ? res.meta : state.meta,
+      extractedDomText,
+    };
+  }
+
+  /**
+   * Wait until Dedao finishes loading AND the visual frame is completely stable:
+   * 1) Wait for DOM loading indicators to vanish, DOM mutations to quiet (550ms), and images to finish loading
+   * 2) Probe visual frames until:
+   *    - Not a blank loading frame (inkRatio >= 0.004)
+   *    - Differs from `previousHash` (when `requireNewPage` is true)
+   *    - Two consecutive probes 450ms apart match each other (dist <= 6), proving rendering/animations are 100% done!
+   */
+  async function waitForSettledFrame(captureOpts, { previousHash = "", requireNewPage = false, maxWaitMs = 12000 } = {}) {
+    const deadline = Date.now() + maxWaitMs;
+    let lastProbeHash = "";
+    let lastProbe = null;
+
+    // Stage 1: Wait for DOM loading/spinner/image settlement in content script
+    setStatus("等待得到网页加载与排版落稳...");
+    await chrome.runtime.sendMessage({
+      type: "BG_SEND_TO_TAB",
+      tabId: state.tabId,
+      payload: {
+        type: "WAIT_FOR_PAGE_READY",
+        options: { quietMs: 550, timeoutMs: Math.min(8000, maxWaitMs) },
+      },
+    }).catch(() => {});
+
+    // Stage 2: Visual 2-frame pixel stability check
+    while (Date.now() < deadline) {
+      if (state.stopRequested) {
+        return { aborted: true };
       }
+
+      const probe = await probeCurrentFrame(captureOpts);
+      lastProbe = probe;
+      const { imgResult, meta } = probe;
+
+      // Immediately surface end-of-book / trial-end dialogs
+      if (meta && meta.endNotice && meta.endNotice.hit) {
+        return { settled: false, endNotice: meta.endNotice, probe };
+      }
+
+      // Guard 1: Blank / white loading transition screen
+      if (typeof imgResult.inkRatio === "number" && imgResult.inkRatio < 0.004) {
+        lastProbeHash = "";
+        setStatus("检测到页面仍在加载（空白过渡帧），继续等待...");
+        await sleep(500);
+        continue;
+      }
+
+      // Guard 2: Still showing previous page (Dedao hasn't painted the turned page yet)
+      if (requireNewPage && previousHash && hammingDistanceHex(previousHash, imgResult.hash) <= 18) {
+        lastProbeHash = "";
+        setStatus("等待得到网页刷新下一页...");
+        await sleep(500);
+        continue;
+      }
+
+      // Guard 3: Require 2 consecutive matching visual frames 450ms apart so animations/images are 100% settled
+      if (lastProbeHash && hammingDistanceHex(lastProbeHash, imgResult.hash) <= 6) {
+        return { settled: true, probe };
+      }
+
+      lastProbeHash = imgResult.hash;
+      setStatus("确认画面渲染稳定...");
+      await sleep(450);
     }
+
+    // Timeout reached: check if we're still stuck on the previous page
+    if (requireNewPage && previousHash && lastProbe && hammingDistanceHex(previousHash, lastProbe.imgResult.hash) <= 18) {
+      return { settled: false, duplicate: true, probe: lastProbe };
+    }
+    return { settled: Boolean(lastProbe), probe: lastProbe };
+  }
+
+  async function saveProbeToBook(probe) {
+    const { imgResult, meta, extractedDomText } = probe;
 
     // Optional instant offline OCR if local macOS Apple Vision bridge is online
-    let pageText = extractedDomText;
+    let pageText = extractedDomText || "";
     let ocrSource = pageText ? "dom" : "";
     if (!pageText && state.bridgeOnline) {
       try {
@@ -715,10 +768,10 @@
 
     const record = await DeepScribeDB.addPage({
       bookId: state.currentBookId,
-      bookTitle: el.bookTitleInput.value.trim() || (res && res.meta && res.meta.title) || "得到电子书",
-      url: res && res.meta ? res.meta.url : "",
-      chapter: res && res.meta ? res.meta.chapter : "",
-      progressText: res && res.meta ? res.meta.progressText : "",
+      bookTitle: el.bookTitleInput.value.trim() || (meta && meta.title) || "得到电子书",
+      url: meta ? meta.url : "",
+      chapter: meta ? meta.chapter : "",
+      progressText: meta ? meta.progressText : "",
       hash: imgResult.hash,
       dataUrl: imgResult.dataUrl,
       byteLength: imgResult.byteLength,
@@ -732,7 +785,42 @@
     renderBookStats();
     renderPagesGrid();
     el.pagesGrid.scrollTop = el.pagesGrid.scrollHeight;
-    return { duplicate: false, record, endNotice: res && res.meta && res.meta.endNotice };
+    return record;
+  }
+
+  async function captureOnce({ skipDuplicateCheck = false } = {}) {
+    if (!state.tabId) {
+      await refreshDedaoConnection();
+      if (!state.tabId) throw new Error("未检测到得到网页标签页");
+    }
+
+    const preset = QUALITY_PRESETS[state.settings.qualityPreset] || QUALITY_PRESETS.compact;
+    const captureOpts = {
+      maxWidth: preset.maxWidth,
+      quality: preset.quality,
+      trimMargins: state.settings.trimMargins,
+      grayscale: state.settings.grayscale,
+    };
+
+    const lastPage = state.pages[state.pages.length - 1];
+    const prevHash = !skipDuplicateCheck && lastPage ? lastPage.hash : "";
+
+    const res = await waitForSettledFrame(captureOpts, {
+      previousHash: prevHash,
+      requireNewPage: !skipDuplicateCheck && Boolean(prevHash),
+      maxWaitMs: skipDuplicateCheck ? 6000 : 12000,
+    });
+
+    if (res.aborted) return { aborted: true };
+    if (res.endNotice && res.endNotice.hit) {
+      return { duplicate: false, endNotice: res.endNotice };
+    }
+    if (res.duplicate || !res.probe) {
+      return { duplicate: true, endNotice: res.probe && res.probe.meta && res.probe.meta.endNotice };
+    }
+
+    const record = await saveProbeToBook(res.probe);
+    return { duplicate: false, record, endNotice: res.probe.meta && res.probe.meta.endNotice };
   }
 
   async function toggleAutoCapture() {
@@ -757,10 +845,11 @@
     const baseDelayMs = Math.round(state.settings.turnDelaySec * 1000);
 
     try {
-      setStatus("自动采集已启动（所见即所得原样采集，可随时点击暂停）...");
+      setStatus("自动采集已启动：每页等待加载落稳后再捕捉与翻页...");
 
       while (!state.stopRequested) {
         const res = await captureOnce({ skipDuplicateCheck: false });
+        if (res.aborted) break;
 
         if (res.endNotice && res.endNotice.hit) {
           setStatus(`检测到「${res.endNotice.reason}」，已自动停止采集。`);
@@ -774,19 +863,19 @@
             break;
           }
           const retryHints = [
-            "翻页后画面尚未更新，正在尝试点击「下一章」/右侧翻页区...",
-            "仍在当前页，尝试向下滚动或等待章节加载...",
-            "等待慢速章节渲染并最后重试一次翻页...",
+            "等待超时画面未翻页，尝试点击「下一章」/右侧翻页区...",
+            "仍在当前页，尝试向下滚动...",
+            "最后重试一次翻页并等待章节加载...",
           ];
           setStatus(retryHints[consecutiveDupes - 1] || "正在重试翻页...");
         } else {
           consecutiveDupes = 0;
-          setStatus(`已采集第 ${res.record.pageNumber} 页（累计 ${formatMB(state.pages.reduce((s, p) => s + p.byteLength, 0))}）...`);
+          setStatus(`已稳态采集第 ${res.record.pageNumber} 页（累计 ${formatMB(state.pages.reduce((s, p) => s + p.byteLength, 0))}），准备翻页...`);
         }
 
         if (state.stopRequested) break;
 
-        // Trigger gentle page turn across all frames, escalating on retries (0=normal, 1=next-chapter/edge, 2=scroll, 3=retry)
+        // Strictly ONLY turn page AFTER current page is settled & saved
         await chrome.runtime.sendMessage({
           type: "BG_TURN_PAGE_ALL_FRAMES",
           tabId: state.tabId,
@@ -794,10 +883,9 @@
           level: consecutiveDupes,
         });
 
-        // Human-like jitter (+0 to +650ms); add extra buffer during chapter-transition retries
-        const jitter = Math.floor(Math.random() * 650);
-        const retryExtra = consecutiveDupes > 0 ? 1500 : 0;
-        const totalWait = baseDelayMs + jitter + retryExtra;
+        // Respectful pacing pause before probing next page's DOM/visual settlement
+        const jitter = Math.floor(Math.random() * 500);
+        const totalWait = Math.max(900, baseDelayMs - 600) + jitter;
         const step = 200;
         for (let elapsed = 0; elapsed < totalWait; elapsed += step) {
           if (state.stopRequested) break;

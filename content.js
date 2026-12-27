@@ -435,6 +435,97 @@
     });
   }
 
+  function hasVisibleLoadingIndicator() {
+    const selectors = [
+      "[aria-busy='true']",
+      "[class*='loading']",
+      "[class*='Loading']",
+      "[class*='spinner']",
+      "[class*='Spinner']",
+      "[class*='skeleton']",
+      "[class*='Skeleton']",
+      ".el-loading-mask",
+      ".ant-spin-spinning",
+    ];
+    for (const sel of selectors) {
+      const els = document.querySelectorAll(sel);
+      for (const el of els) {
+        const st = window.getComputedStyle(el);
+        if (st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity) < 0.05) {
+          continue;
+        }
+        const r = el.getBoundingClientRect();
+        if (r.width >= 16 && r.height >= 16 && r.bottom > 0 && r.top < window.innerHeight) {
+          // Avoid false positives on static wrapper divs that just happen to contain "loading" in class name
+          // unless they are small spinners, overlays, or explicitly show loading text
+          const txt = cleanText(el.textContent);
+          const isOverlayOrSpinner =
+            r.width <= 160 ||
+            r.height <= 160 ||
+            st.position === "fixed" ||
+            st.position === "absolute" ||
+            /加载中|正在加载|Loading/i.test(txt);
+          if (isOverlayOrSpinner) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Wait until Dedao web reader finishes loading & mutating the DOM:
+   * 1) No visible loading/spinner/skeleton overlay
+   * 2) DOM mutations quiet for `quietMs` (default 500ms)
+   * 3) Web fonts ready & all visible <img> elements loaded
+   */
+  async function waitForPageSettled({ quietMs = 500, timeoutMs = 10000 } = {}) {
+    const start = Date.now();
+    let lastMutationAt = Date.now();
+
+    const target = findReadingContainer() || document.body;
+    let observer = null;
+    if (target && typeof MutationObserver !== "undefined") {
+      observer = new MutationObserver(() => {
+        lastMutationAt = Date.now();
+      });
+      observer.observe(target, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ["src", "style", "class", "transform"],
+      });
+    }
+
+    try {
+      while (Date.now() - start < timeoutMs) {
+        const loading = hasVisibleLoadingIndicator();
+        const imgs = Array.from(document.querySelectorAll("img")).filter((im) => {
+          const r = im.getBoundingClientRect();
+          return r.width > 8 && r.height > 8 && r.bottom > 0 && r.top < window.innerHeight;
+        });
+        const imgsPending = imgs.some((im) => !im.complete || im.naturalWidth === 0);
+        const quietElapsed = Date.now() - lastMutationAt;
+
+        if (!loading && !imgsPending && quietElapsed >= quietMs) {
+          if (document.fonts && document.fonts.ready) {
+            await Promise.race([
+              document.fonts.ready,
+              new Promise((r) => setTimeout(r, 400)),
+            ]);
+          }
+          return { settled: true, waitedMs: Date.now() - start };
+        }
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      return { settled: false, waitedMs: Date.now() - start };
+    } finally {
+      if (observer) observer.disconnect();
+    }
+  }
+
   function computeCleanReadingRect(targetEl) {
     const vw = window.innerWidth;
     const vh = window.innerHeight;
@@ -640,10 +731,25 @@
       return false;
     }
 
+    if (msg.type === "WAIT_FOR_PAGE_READY") {
+      (async () => {
+        try {
+          const res = await waitForPageSettled({
+            quietMs: (msg.options && msg.options.quietMs) || 500,
+            timeoutMs: (msg.options && msg.options.timeoutMs) || 10000,
+          });
+          sendResponse({ ok: true, ...res, meta: getReaderMeta() });
+        } catch (err) {
+          sendResponse({ ok: false, error: err.message || String(err) });
+        }
+      })();
+      return true;
+    }
+
     if (msg.type === "CAPTURE_PAGE") {
       (async () => {
         try {
-          await waitForVisibleImages(2200);
+          await waitForVisibleImages(2500);
           const result = captureCurrentPage(msg.options || {});
           sendResponse(result);
         } catch (err) {
