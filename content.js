@@ -403,6 +403,100 @@
     };
   }
 
+  function waitForVisibleImages(timeoutMs = 2200) {
+    const imgs = Array.from(document.querySelectorAll("img")).filter((im) => {
+      const r = im.getBoundingClientRect();
+      return r.width > 8 && r.height > 8 && r.bottom > 0 && r.top < window.innerHeight;
+    });
+    const pending = imgs.filter((im) => !im.complete || im.naturalWidth === 0);
+    if (pending.length === 0) return Promise.resolve();
+
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (!done) {
+          done = true;
+          resolve();
+        }
+      };
+      const timer = setTimeout(finish, timeoutMs);
+      let left = pending.length;
+      const onOne = () => {
+        left--;
+        if (left <= 0) {
+          clearTimeout(timer);
+          finish();
+        }
+      };
+      for (const im of pending) {
+        im.addEventListener("load", onOne, { once: true });
+        im.addEventListener("error", onOne, { once: true });
+      }
+    });
+  }
+
+  function computeCleanReadingRect(targetEl) {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+
+    // Measure fixed top header height so we never capture Dedao's top nav bar
+    let topSafe = 0;
+    let bottomSafe = vh;
+    const headerCandidates = document.querySelectorAll(
+      "header, [class*='reader-header'], [class*='top-bar'], [class*='topbar'], [class*='nav-bar']"
+    );
+    for (const h of headerCandidates) {
+      const st = window.getComputedStyle(h);
+      const r = h.getBoundingClientRect();
+      if (
+        (st.position === "fixed" || st.position === "sticky") &&
+        r.height > 20 &&
+        r.height < 140 &&
+        r.top <= 10 &&
+        r.bottom > topSafe
+      ) {
+        topSafe = Math.round(r.bottom);
+      }
+    }
+
+    const footerCandidates = document.querySelectorAll(
+      "footer, [class*='reader-footer'], [class*='bottom-bar'], [class*='footer-bar']"
+    );
+    for (const f of footerCandidates) {
+      const st = window.getComputedStyle(f);
+      const r = f.getBoundingClientRect();
+      if (
+        (st.position === "fixed" || st.position === "sticky") &&
+        r.height > 20 &&
+        r.height < 140 &&
+        r.bottom >= vh - 10 &&
+        r.top < bottomSafe
+      ) {
+        bottomSafe = Math.round(r.top);
+      }
+    }
+
+    if (targetEl) {
+      const r = targetEl.getBoundingClientRect();
+      const left = Math.max(0, Math.round(r.left));
+      const top = Math.max(topSafe, Math.round(r.top));
+      const right = Math.min(vw, Math.round(r.right));
+      const bottom = Math.min(bottomSafe, Math.round(r.bottom));
+      const width = right - left;
+      const height = bottom - top;
+      if (width >= 260 && height >= 240) {
+        return { x: left, y: top, width, height };
+      }
+    }
+
+    return {
+      x: Math.round(vw * 0.06),
+      y: Math.max(topSafe, Math.round(vh * 0.06)),
+      width: Math.round(vw * 0.88),
+      height: Math.max(240, bottomSafe - Math.max(topSafe, Math.round(vh * 0.06)) - 12),
+    };
+  }
+
   function captureCurrentPage(options = {}) {
     const meta = getReaderMeta();
     const domText = extractVisibleDomText();
@@ -442,26 +536,9 @@
       }
     }
 
-    // Fallback: report exact bounding rect of the reading area so background/sidepanel crops captureVisibleTab
+    // WYSIWYG viewport crop rect (exact GPU-rendered pixels including all CDN formula/illustration images)
     const targetEl = canvases.length > 0 ? canvases[0].canvas.parentElement : findReadingContainer();
-    let rect;
-    if (targetEl) {
-      const r = targetEl.getBoundingClientRect();
-      rect = {
-        x: Math.max(0, Math.round(r.left)),
-        y: Math.max(0, Math.round(r.top)),
-        width: Math.min(window.innerWidth - Math.max(0, Math.round(r.left)), Math.round(r.width)),
-        height: Math.min(window.innerHeight - Math.max(0, Math.round(r.top)), Math.round(r.height)),
-      };
-    } else {
-      // Safe central reading viewport fallback
-      rect = {
-        x: Math.round(window.innerWidth * 0.08),
-        y: Math.round(window.innerHeight * 0.08),
-        width: Math.round(window.innerWidth * 0.84),
-        height: Math.round(window.innerHeight * 0.84),
-      };
-    }
+    const rect = computeCleanReadingRect(targetEl);
 
     return {
       ok: true,
@@ -564,13 +641,16 @@
     }
 
     if (msg.type === "CAPTURE_PAGE") {
-      try {
-        const result = captureCurrentPage(msg.options || {});
-        sendResponse(result);
-      } catch (err) {
-        sendResponse({ ok: false, error: err.message || String(err) });
-      }
-      return false;
+      (async () => {
+        try {
+          await waitForVisibleImages(2200);
+          const result = captureCurrentPage(msg.options || {});
+          sendResponse(result);
+        } catch (err) {
+          sendResponse({ ok: false, error: err.message || String(err) });
+        }
+      })();
+      return true;
     }
 
     if (msg.type === "TURN_PAGE") {

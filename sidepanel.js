@@ -431,6 +431,45 @@
   // Viewport Crop Fallback Helper (for DOM or tainted canvas pages)
   // ---------------------------------------------------------------------------
 
+  function trimCanvasMarginsSidepanel(srcCanvas, pad = 26) {
+    const w = srcCanvas.width;
+    const h = srcCanvas.height;
+    if (w < 120 || h < 120) return srcCanvas;
+    const scale = Math.min(1, 300 / w);
+    const sw = Math.max(1, Math.round(w * scale));
+    const sh = Math.max(1, Math.round(h * scale));
+    const probe = document.createElement("canvas");
+    probe.width = sw;
+    probe.height = sh;
+    const pctx = probe.getContext("2d", { willReadFrequently: true });
+    pctx.drawImage(srcCanvas, 0, 0, sw, sh);
+    const px = pctx.getImageData(0, 0, sw, sh).data;
+    const bgR = px[0], bgG = px[1], bgB = px[2];
+    const th = 16;
+    const isInk = (x, y) => {
+      const i = (y * sw + x) * 4;
+      return Math.abs(px[i] - bgR) > th || Math.abs(px[i + 1] - bgG) > th || Math.abs(px[i + 2] - bgB) > th;
+    };
+    let top = 0, bottom = sh - 1, left = 0, right = sw - 1;
+    tLoop: for (; top < sh; top++) for (let x = 0; x < sw; x++) if (isInk(x, top)) break tLoop;
+    if (top >= sh) return srcCanvas;
+    bLoop: for (; bottom > top; bottom--) for (let x = 0; x < sw; x++) if (isInk(x, bottom)) break bLoop;
+    lLoop: for (; left < sw; left++) for (let y = top; y <= bottom; y++) if (isInk(left, y)) break lLoop;
+    rLoop: for (; right > left; right--) for (let y = top; y <= bottom; y++) if (isInk(right, y)) break rLoop;
+
+    const cx = Math.max(0, Math.floor(left / scale) - pad);
+    const cy = Math.max(0, Math.floor(top / scale) - pad);
+    const cw = Math.min(w, Math.ceil((right + 1) / scale) + pad) - cx;
+    const ch = Math.min(h, Math.ceil((bottom + 1) / scale) + pad) - cy;
+    if (cw < w * 0.35 || ch < h * 0.2 || (cw > w * 0.96 && ch > h * 0.96)) return srcCanvas;
+
+    const out = document.createElement("canvas");
+    out.width = cw;
+    out.height = ch;
+    out.getContext("2d").drawImage(srcCanvas, cx, cy, cw, ch, 0, 0, cw, ch);
+    return out;
+  }
+
   async function cropViewportScreenshot(fullDataUrl, rect, dpr, options) {
     return new Promise((resolve, reject) => {
       const img = new Image();
@@ -440,18 +479,34 @@
         const sw = Math.min(img.width - sx, Math.round(rect.width * dpr));
         const sh = Math.min(img.height - sy, Math.round(rect.height * dpr));
 
-        const maxWidth = options.maxWidth || 1280;
-        const scale = sw > maxWidth ? maxWidth / sw : 1;
-        const outW = Math.max(1, Math.round(sw * scale));
-        const outH = Math.max(1, Math.round(sh * scale));
+        const rawCanvas = document.createElement("canvas");
+        rawCanvas.width = Math.max(1, sw);
+        rawCanvas.height = Math.max(1, sh);
+        const rawCtx = rawCanvas.getContext("2d", { willReadFrequently: true });
+        rawCtx.fillStyle = "#ffffff";
+        rawCtx.fillRect(0, 0, rawCanvas.width, rawCanvas.height);
+        rawCtx.drawImage(img, sx, sy, sw, sh, 0, 0, rawCanvas.width, rawCanvas.height);
 
-        const canvas = document.createElement("canvas");
-        canvas.width = outW;
-        canvas.height = outH;
-        const ctx = canvas.getContext("2d", { willReadFrequently: true });
-        ctx.fillStyle = "#ffffff";
-        ctx.fillRect(0, 0, outW, outH);
-        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, outW, outH);
+        let working = options.trimMargins !== false ? trimCanvasMarginsSidepanel(rawCanvas, 28) : rawCanvas;
+
+        const maxWidth = options.maxWidth || 1280;
+        if (working.width > maxWidth) {
+          const ratio = maxWidth / working.width;
+          const resized = document.createElement("canvas");
+          resized.width = maxWidth;
+          resized.height = Math.max(1, Math.round(working.height * ratio));
+          const rctx = resized.getContext("2d", { willReadFrequently: true });
+          rctx.imageSmoothingEnabled = true;
+          rctx.imageSmoothingQuality = "high";
+          rctx.fillStyle = "#ffffff";
+          rctx.fillRect(0, 0, resized.width, resized.height);
+          rctx.drawImage(working, 0, 0, resized.width, resized.height);
+          working = resized;
+        }
+
+        const outW = working.width;
+        const outH = working.height;
+        const ctx = working.getContext("2d", { willReadFrequently: true });
 
         if (options.grayscale) {
           const idata = ctx.getImageData(0, 0, outW, outH);
@@ -463,20 +518,26 @@
           ctx.putImageData(idata, 0, 0);
         }
 
-        // Compute perceptual hash
+        // Compute perceptual hash AND inkRatio (for blank-page transition detection)
         const hashCanvas = document.createElement("canvas");
         hashCanvas.width = 32;
         hashCanvas.height = 32;
         const hctx = hashCanvas.getContext("2d", { willReadFrequently: true });
-        hctx.drawImage(canvas, 0, 0, 32, 32);
+        hctx.drawImage(working, 0, 0, 32, 32);
         const hdata = hctx.getImageData(0, 0, 32, 32).data;
+        const bgR = hdata[0], bgG = hdata[1], bgB = hdata[2];
         let sum = 0;
+        let inkPixels = 0;
         const lum = new Uint8Array(1024);
         for (let i = 0, p = 0; i < hdata.length; i += 4, p++) {
           const y = (hdata[i] * 77 + hdata[i + 1] * 150 + hdata[i + 2] * 29) >> 8;
           lum[p] = y;
           sum += y;
+          if (Math.abs(hdata[i] - bgR) > 14 || Math.abs(hdata[i + 1] - bgG) > 14 || Math.abs(hdata[i + 2] - bgB) > 14) {
+            inkPixels++;
+          }
         }
+        const inkRatio = inkPixels / 1024;
         const avg = sum / 1024;
         let hash = "";
         for (let i = 0; i < 1024; i += 4) {
@@ -488,7 +549,7 @@
           ).toString(16);
         }
 
-        const dataUrl = canvas.toDataURL("image/jpeg", options.quality || 0.76);
+        const dataUrl = working.toDataURL("image/jpeg", options.quality || 0.76);
         const base64Len = dataUrl.length - dataUrl.indexOf(",") - 1;
         resolve({
           dataUrl,
@@ -496,6 +557,7 @@
           height: outH,
           byteLength: Math.floor((base64Len * 3) / 4),
           hash,
+          inkRatio,
         });
       };
       img.onerror = () => reject(new Error("截屏裁剪失败"));
@@ -503,11 +565,30 @@
     });
   }
 
+  /**
+   * Must be called directly inside a user click handler so Chrome's user-gesture
+   * token is still valid when requesting optional <all_urls> for WYSIWYG capture
+   * of DOM-rendered Dedao books (preserving all external formula & chart images).
+   */
+  async function ensureWysiwygPermissionIfNeeded() {
+    if (state.meta && state.meta.canvasCount > 0) {
+      return true; // Pure canvas books don't need captureVisibleTab
+    }
+    try {
+      const already = await chrome.permissions.contains({ origins: ["<all_urls>"] });
+      if (already) return true;
+      const granted = await chrome.permissions.request({ origins: ["<all_urls>"] });
+      return Boolean(granted);
+    } catch {
+      return false;
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Core Capture Pipeline
   // ---------------------------------------------------------------------------
 
-  async function captureOnce({ skipDuplicateCheck = false } = {}) {
+  async function captureOnce({ skipDuplicateCheck = false, retryBlank = true } = {}) {
     if (!state.tabId) {
       await refreshDedaoConnection();
       if (!state.tabId) throw new Error("未检测到得到网页标签页");
@@ -544,7 +625,7 @@
     let imgResult = null;
     let extractedDomText = (res && res.text) || "";
 
-    // Path 1: Content script direct canvas capture
+    // Path 1: Content script direct canvas capture (pixel-perfect for canvas books)
     if (res && res.ok && res.mode === "canvas" && res.dataUrl) {
       imgResult = {
         dataUrl: res.dataUrl,
@@ -552,11 +633,11 @@
         height: res.height,
         byteLength: res.byteLength,
         hash: res.hash,
+        inkRatio: 1,
       };
     }
 
-    // Path 2 (Primary for iframes / Shadow DOM / DOM-rendered Dedao books):
-    // MAIN-world all-frames extraction — requires ZERO <all_urls> or activeTab!
+    // Path 2: MAIN-world all-frames canvas / full-page bitmap image extraction
     if (!imgResult) {
       const mainRes = await chrome.runtime.sendMessage({
         type: "BG_EXTRACT_MAIN_WORLD",
@@ -570,6 +651,7 @@
           height: mainRes.height,
           byteLength: mainRes.byteLength,
           hash: mainRes.hash,
+          inkRatio: 1,
         };
         if (!extractedDomText && mainRes.text) {
           extractedDomText = mainRes.text;
@@ -577,9 +659,9 @@
       }
     }
 
-    // Path 3 (Last-resort fallback): captureVisibleTab with optional permission check
+    // Path 3: Pixel-perfect WYSIWYG captureVisibleTab (preserves 100% of Dedao CSS + CDN formula/illustration images!)
     if (!imgResult) {
-      let cap = await chrome.runtime.sendMessage({
+      const cap = await chrome.runtime.sendMessage({
         type: "BG_CAPTURE_VISIBLE_TAB",
         windowId: state.windowId,
         quality: preset.quality,
@@ -588,29 +670,23 @@
       if (!cap || !cap.ok) {
         const errMsg = (cap && cap.error) || "";
         if (errMsg.includes("activeTab") || errMsg.includes("<all_urls>")) {
-          // Request optional <all_urls> permission once on user gesture so captureVisibleTab succeeds
-          const granted = await chrome.permissions.request({ origins: ["<all_urls>"] }).catch(() => false);
-          if (granted) {
-            cap = await chrome.runtime.sendMessage({
-              type: "BG_CAPTURE_VISIBLE_TAB",
-              windowId: state.windowId,
-              quality: preset.quality,
-            });
-          } else {
-            throw new Error(
-              "当前书页使用了受保护画布，需要点击浏览器弹窗「允许」截屏兜底权限，或确认已打开具体书籍阅读页。"
-            );
-          }
+          throw new Error(
+            "需要授权一次「所见即所得截屏」权限（点击开始按钮后在弹窗点「允许」），才能原样保留书中的公式与插图。"
+          );
         }
-      }
-
-      if (!cap || !cap.ok) {
-        throw new Error((cap && cap.error) || "页面采集失败，请刷新得到阅读页后重试");
+        throw new Error(errMsg || "页面采集失败，请刷新得到阅读页后重试");
       }
 
       const fallbackRect = (res && res.rect) || { x: 0, y: 0, width: 1200, height: 900 };
       const fallbackDpr = (res && res.dpr) || 1;
       imgResult = await cropViewportScreenshot(cap.dataUrl, fallbackRect, fallbackDpr, captureOpts);
+
+      // Blank-page transition guard: if page is still blank/loading, wait once and re-capture
+      if (retryBlank && typeof imgResult.inkRatio === "number" && imgResult.inkRatio < 0.0025) {
+        setStatus("检测到页面正在加载（空白过渡帧），等待 1 秒后重试...");
+        await sleep(1000);
+        return captureOnce({ skipDuplicateCheck, retryBlank: false });
+      }
     }
 
     // Perceptual duplicate detection against last captured page
@@ -666,6 +742,13 @@
       return;
     }
 
+    // Request WYSIWYG capture permission synchronously inside user gesture if needed
+    const permOk = await ensureWysiwygPermissionIfNeeded();
+    if (!permOk) {
+      setStatus("未授予原样截屏权限：请再次点击并在浏览器弹窗中选择「允许」，以完整保留书中公式与插图。");
+      return;
+    }
+
     state.isAutoRunning = true;
     state.stopRequested = false;
     updateButtonsState();
@@ -674,7 +757,7 @@
     const baseDelayMs = Math.round(state.settings.turnDelaySec * 1000);
 
     try {
-      setStatus("自动采集已启动（自然翻页节奏，可随时点击暂停）...");
+      setStatus("自动采集已启动（所见即所得原样采集，可随时点击暂停）...");
 
       while (!state.stopRequested) {
         const res = await captureOnce({ skipDuplicateCheck: false });
@@ -991,6 +1074,11 @@
 
   el.btnCaptureOne.addEventListener("click", async () => {
     try {
+      const permOk = await ensureWysiwygPermissionIfNeeded();
+      if (!permOk) {
+        setStatus("未授予原样截屏权限：请再次点击并在弹窗中选择「允许」，以保留书中公式与插图。");
+        return;
+      }
       setStatus("正在采集当前页...");
       const res = await captureOnce({ skipDuplicateCheck: true });
       if (res.record) {

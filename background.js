@@ -269,102 +269,10 @@ async function extractDedaoPageInMainWorld(options) {
       }
     }
 
-    // -------------------------------------------------------------------------
-    // Strategy 3: DOM / SVG Reader Rasterization (zero captureVisibleTab!)
-    // -------------------------------------------------------------------------
-    const containerSelectors = [
-      ".reader-content",
-      ".ebook-reader-content",
-      ".renderTargetContainer",
-      ".reader-page",
-      ".ebook-page",
-      "[class*='readerContent']",
-      "[class*='reader-body']",
-      "[class*='ebook-content']",
-      ".article-content",
-      ".course-article-content",
-      "article",
-      "main",
-    ];
-    let targetEl = null;
-    for (const sel of containerSelectors) {
-      const candidate = document.querySelector(sel);
-      if (candidate && isVisibleInViewport(candidate) && (candidate.innerText || "").trim().length >= 20) {
-        targetEl = candidate;
-        break;
-      }
-    }
-    if (!targetEl && document.body && (document.body.innerText || "").trim().length >= 30) {
-      targetEl = document.body;
-    }
-
-    if (targetEl) {
-      const rect = targetEl.getBoundingClientRect();
-      const capW = Math.min(vw, Math.max(320, Math.round(rect.width)));
-      const capH = Math.min(vh, Math.max(320, Math.round(rect.height)));
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
-
-      const clone = targetEl.cloneNode(true);
-      clone.querySelectorAll("script, iframe, button, nav, [class*='toolbar'], [class*='sidebar']").forEach((n) => n.remove());
-
-      const bgColor = window.getComputedStyle(targetEl).backgroundColor;
-      const safeBg = bgColor && bgColor !== "rgba(0, 0, 0, 0)" && bgColor !== "transparent" ? bgColor : "#ffffff";
-      const textColor = window.getComputedStyle(targetEl).color || "#1a1a1a";
-      const fontFamily = window.getComputedStyle(targetEl).fontFamily || "sans-serif";
-      const fontSize = window.getComputedStyle(targetEl).fontSize || "16px";
-      const lineHeight = window.getComputedStyle(targetEl).lineHeight || "1.7";
-
-      const wrapper = document.createElement("div");
-      wrapper.setAttribute("xmlns", "http://www.w3.org/1999/xhtml");
-      wrapper.style.cssText = `
-        width: ${capW}px;
-        min-height: ${capH}px;
-        background: ${safeBg};
-        color: ${textColor};
-        font-family: ${fontFamily};
-        font-size: ${fontSize};
-        line-height: ${lineHeight};
-        padding: 24px 28px;
-        box-sizing: border-box;
-        overflow: hidden;
-      `;
-      wrapper.appendChild(clone);
-
-      const serialized = new XMLSerializer().serializeToString(wrapper);
-      const svgMarkup =
-        `<svg xmlns="http://www.w3.org/2000/svg" width="${capW}" height="${capH}">` +
-        `<foreignObject width="100%" height="100%">${serialized}</foreignObject></svg>`;
-      const svgDataUrl = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svgMarkup);
-
-      const domRendered = await new Promise((resolve) => {
-        const img = new Image();
-        img.onload = () => {
-          try {
-            const c = document.createElement("canvas");
-            c.width = Math.round(capW * dpr);
-            c.height = Math.round(capH * dpr);
-            const ctx = c.getContext("2d");
-            ctx.fillStyle = safeBg;
-            ctx.fillRect(0, 0, c.width, c.height);
-            ctx.scale(dpr, dpr);
-            ctx.drawImage(img, 0, 0, capW, capH);
-            resolve({ ok: true, canvas: c });
-          } catch {
-            resolve({ ok: false });
-          }
-        };
-        img.onerror = () => resolve({ ok: false });
-        img.src = svgDataUrl;
-      });
-
-      if (domRendered.ok) {
-        const fin = finalizeCanvas(domRendered.canvas);
-        const text = (targetEl.innerText || "").replace(/\n{3,}/g, "\n\n").trim();
-        return { ok: true, mode: "main_dom_svg", score: capW * capH * 0.5, text, ...fin };
-      }
-    }
-
-    return { ok: false, reason: "no_surface" };
+    // DOM-rendered Dedao books (HTML + external CDN formula/illustration <img> + CSS)
+    // must NOT be re-rendered via SVG <foreignObject>, which strips external images
+    // and stylesheets. Return cleanly so the WYSIWYG viewport capture pipeline runs.
+    return { ok: false, reason: "dom_needs_wysiwyg" };
   } catch (err) {
     return { ok: false, error: err && err.message ? err.message : String(err) };
   }
