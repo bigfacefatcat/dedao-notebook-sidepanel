@@ -567,24 +567,18 @@
       }
     }
 
-    if (targetEl) {
-      const r = targetEl.getBoundingClientRect();
-      const left = Math.max(0, Math.round(r.left));
-      const top = Math.max(topSafe, Math.round(r.top));
-      const right = Math.min(vw, Math.round(r.right));
-      const bottom = Math.min(bottomSafe, Math.round(r.bottom));
-      const width = right - left;
-      const height = bottom - top;
-      if (width >= 260 && height >= 240) {
-        return { x: left, y: top, width, height };
-      }
-    }
+    // Always preserve full viewport width (x=0..vw) so two-column spreads or narrow
+    // sidepanel-split windows NEVER clip leftmost/rightmost characters.
+    // Uniform outer whitespace is cleanly trimmed later with generous padding.
+    const top = Math.max(0, topSafe);
+    const bottom = Math.min(vh, bottomSafe);
+    const height = Math.max(240, bottom - top);
 
     return {
-      x: Math.round(vw * 0.06),
-      y: Math.max(topSafe, Math.round(vh * 0.06)),
-      width: Math.round(vw * 0.88),
-      height: Math.max(240, bottomSafe - Math.max(topSafe, Math.round(vh * 0.06)) - 12),
+      x: 0,
+      y: top,
+      width: vw,
+      height,
     };
   }
 

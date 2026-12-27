@@ -470,14 +470,17 @@
     return out;
   }
 
-  async function cropViewportScreenshot(fullDataUrl, rect, dpr, options) {
+  async function cropViewportScreenshot(fullDataUrl, rect, dpr, options, viewportSize = null) {
     return new Promise((resolve, reject) => {
       const img = new Image();
       img.onload = () => {
-        const sx = Math.max(0, Math.round(rect.x * dpr));
-        const sy = Math.max(0, Math.round(rect.y * dpr));
-        const sw = Math.min(img.width - sx, Math.round(rect.width * dpr));
-        const sh = Math.min(img.height - sy, Math.round(rect.height * dpr));
+        const scaleX = viewportSize && viewportSize.width > 0 ? img.width / viewportSize.width : dpr;
+        const scaleY = viewportSize && viewportSize.height > 0 ? img.height / viewportSize.height : dpr;
+
+        const sx = Math.max(0, Math.round(rect.x * scaleX));
+        const sy = Math.max(0, Math.round(rect.y * scaleY));
+        const sw = Math.min(img.width - sx, Math.round(rect.width * scaleX));
+        const sh = Math.min(img.height - sy, Math.round(rect.height * scaleY));
 
         const rawCanvas = document.createElement("canvas");
         rawCanvas.width = Math.max(1, sw);
@@ -487,7 +490,7 @@
         rawCtx.fillRect(0, 0, rawCanvas.width, rawCanvas.height);
         rawCtx.drawImage(img, sx, sy, sw, sh, 0, 0, rawCanvas.width, rawCanvas.height);
 
-        let working = options.trimMargins !== false ? trimCanvasMarginsSidepanel(rawCanvas, 28) : rawCanvas;
+        let working = options.trimMargins !== false ? trimCanvasMarginsSidepanel(rawCanvas, 36) : rawCanvas;
 
         const maxWidth = options.maxWidth || 1280;
         if (working.width > maxWidth) {
@@ -681,7 +684,11 @@
 
       const fallbackRect = (res && res.rect) || { x: 0, y: 0, width: 1200, height: 900 };
       const fallbackDpr = (res && res.dpr) || 1;
-      imgResult = await cropViewportScreenshot(cap.dataUrl, fallbackRect, fallbackDpr, captureOpts);
+      const viewportSize =
+        res && res.viewportWidth && res.viewportHeight
+          ? { width: res.viewportWidth, height: res.viewportHeight }
+          : null;
+      imgResult = await cropViewportScreenshot(cap.dataUrl, fallbackRect, fallbackDpr, captureOpts, viewportSize);
     }
 
     return {
