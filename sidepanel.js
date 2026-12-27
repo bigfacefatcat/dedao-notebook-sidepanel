@@ -518,26 +518,41 @@
           ctx.putImageData(idata, 0, 0);
         }
 
-        // Compute perceptual hash AND inkRatio (for blank-page transition detection)
+        // Compute perceptual hash AND interiorInkRatio (center 80%x80% only, ignoring edge < > arrows & top bar!)
         const hashCanvas = document.createElement("canvas");
         hashCanvas.width = 32;
         hashCanvas.height = 32;
         const hctx = hashCanvas.getContext("2d", { willReadFrequently: true });
         hctx.drawImage(working, 0, 0, 32, 32);
         const hdata = hctx.getImageData(0, 0, 32, 32).data;
-        const bgR = hdata[0], bgG = hdata[1], bgB = hdata[2];
+        // Sample background color from center-top margin (x=16, y=1) to avoid corner artifacts
+        const bgIdx = (1 * 32 + 16) * 4;
+        const bgR = hdata[bgIdx], bgG = hdata[bgIdx + 1], bgB = hdata[bgIdx + 2];
         let sum = 0;
-        let inkPixels = 0;
+        let interiorInk = 0;
+        let interiorTotal = 0;
         const lum = new Uint8Array(1024);
-        for (let i = 0, p = 0; i < hdata.length; i += 4, p++) {
-          const y = (hdata[i] * 77 + hdata[i + 1] * 150 + hdata[i + 2] * 29) >> 8;
-          lum[p] = y;
-          sum += y;
-          if (Math.abs(hdata[i] - bgR) > 14 || Math.abs(hdata[i + 1] - bgG) > 14 || Math.abs(hdata[i + 2] - bgB) > 14) {
-            inkPixels++;
+        for (let y = 0; y < 32; y++) {
+          for (let x = 0; x < 32; x++) {
+            const p = y * 32 + x;
+            const i = p * 4;
+            const luma = (hdata[i] * 77 + hdata[i + 1] * 150 + hdata[i + 2] * 29) >> 8;
+            lum[p] = luma;
+            sum += luma;
+            // Strictly sample center 80% (x: 4..27, y: 4..27) so left/right arrows & top toast never fool blank detection
+            if (x >= 4 && x <= 27 && y >= 4 && y <= 27) {
+              interiorTotal++;
+              if (
+                Math.abs(hdata[i] - bgR) > 14 ||
+                Math.abs(hdata[i + 1] - bgG) > 14 ||
+                Math.abs(hdata[i + 2] - bgB) > 14
+              ) {
+                interiorInk++;
+              }
+            }
           }
         }
-        const inkRatio = inkPixels / 1024;
+        const inkRatio = interiorTotal > 0 ? interiorInk / interiorTotal : 0;
         const avg = sum / 1024;
         let hash = "";
         for (let i = 0; i < 1024; i += 4) {
@@ -676,15 +691,25 @@
     };
   }
 
+  function isBlankFrame(imgResult) {
+    if (!imgResult) return true;
+    // Center 80%x80% has < 0.5% non-background ink -> blank page (even if edge < > arrows or top toast are visible)
+    if (typeof imgResult.inkRatio === "number" && imgResult.inkRatio < 0.005) {
+      return true;
+    }
+    return false;
+  }
+
   /**
    * Wait until Dedao finishes loading AND the visual frame is completely stable:
    * 1) Wait for DOM loading indicators to vanish, DOM mutations to quiet (550ms), and images to finish loading
    * 2) Probe visual frames until:
-   *    - Not a blank loading frame (inkRatio >= 0.004)
+   *    - Not a blank loading frame (center 80% interior ink >= 0.5%)
    *    - Differs from `previousHash` (when `requireNewPage` is true)
    *    - Two consecutive probes 450ms apart match each other (dist <= 6), proving rendering/animations are 100% done!
+   * 3) NEVER returns a blank frame as settled, even after timeout.
    */
-  async function waitForSettledFrame(captureOpts, { previousHash = "", requireNewPage = false, maxWaitMs = 12000 } = {}) {
+  async function waitForSettledFrame(captureOpts, { previousHash = "", requireNewPage = false, maxWaitMs = 14000 } = {}) {
     const deadline = Date.now() + maxWaitMs;
     let lastProbeHash = "";
     let lastProbe = null;
@@ -715,11 +740,11 @@
         return { settled: false, endNotice: meta.endNotice, probe };
       }
 
-      // Guard 1: Blank / white loading transition screen
-      if (typeof imgResult.inkRatio === "number" && imgResult.inkRatio < 0.004) {
+      // Guard 1: Hard blank-page detector (center 80% interior ink < 0.5%)
+      if (isBlankFrame(imgResult)) {
         lastProbeHash = "";
-        setStatus("检测到页面仍在加载（空白过渡帧），继续等待...");
-        await sleep(500);
+        setStatus("检测到阅读区空白（正在加载中），继续等待，绝不保存空白页...");
+        await sleep(600);
         continue;
       }
 
@@ -741,11 +766,14 @@
       await sleep(450);
     }
 
-    // Timeout reached: check if we're still stuck on the previous page
-    if (requireNewPage && previousHash && lastProbe && hammingDistanceHex(previousHash, lastProbe.imgResult.hash) <= 18) {
+    // Timeout reached: NEVER return a blank page as valid!
+    if (!lastProbe || isBlankFrame(lastProbe.imgResult)) {
+      return { settled: false, blankTimeout: true, probe: lastProbe };
+    }
+    if (requireNewPage && previousHash && hammingDistanceHex(previousHash, lastProbe.imgResult.hash) <= 18) {
       return { settled: false, duplicate: true, probe: lastProbe };
     }
-    return { settled: Boolean(lastProbe), probe: lastProbe };
+    return { settled: true, probe: lastProbe };
   }
 
   async function saveProbeToBook(probe) {
@@ -808,12 +836,15 @@
     const res = await waitForSettledFrame(captureOpts, {
       previousHash: prevHash,
       requireNewPage: !skipDuplicateCheck && Boolean(prevHash),
-      maxWaitMs: skipDuplicateCheck ? 6000 : 12000,
+      maxWaitMs: skipDuplicateCheck ? 6000 : 14000,
     });
 
     if (res.aborted) return { aborted: true };
     if (res.endNotice && res.endNotice.hit) {
       return { duplicate: false, endNotice: res.endNotice };
+    }
+    if (res.blankTimeout) {
+      return { blankTimeout: true };
     }
     if (res.duplicate || !res.probe) {
       return { duplicate: true, endNotice: res.probe && res.probe.meta && res.probe.meta.endNotice };
@@ -853,6 +884,13 @@
 
         if (res.endNotice && res.endNotice.hit) {
           setStatus(`检测到「${res.endNotice.reason}」，已自动停止采集。`);
+          break;
+        }
+
+        if (res.blankTimeout) {
+          setStatus(
+            `等待 14 秒后页面仍为空白（未保存空白页）。请检查左侧得到网页是否需要刷新、切换章节或触发了频率限制，恢复后点「断点续采」。`
+          );
           break;
         }
 

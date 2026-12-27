@@ -391,15 +391,19 @@ function turnPageInMainWorld(direction, level) {
   const pageHit = clickBySelectors(pageSelectors) || clickByLabels(isPrev ? ["上一页"] : ["下一页"]);
   if (pageHit) return pageHit;
 
-  // Level 1+: Try PageDown + right-edge click
-  if (esc >= 1) {
-    sendKey(isPrev ? "PageUp" : "PageDown", isPrev ? 33 : 34);
-    clickReaderEdge();
-    sendKey(key, keyCode);
-    return { ok: true, method: "escalated_key_and_edge", level: esc };
+  // Level 1: Try right-edge click ONCE (without also firing PageDown + ArrowRight simultaneously)
+  if (esc === 1) {
+    const clicked = clickReaderEdge();
+    if (clicked) return clicked;
   }
 
-  // Default Level 0: Keyboard ArrowRight / ArrowLeft
+  // Level 3: Try PageDown ONCE
+  if (esc >= 3) {
+    sendKey(isPrev ? "PageUp" : "PageDown", isPrev ? 33 : 34);
+    return { ok: true, method: "pagedown", level: esc };
+  }
+
+  // Default Level 0: Single clean Keyboard ArrowRight / ArrowLeft
   sendKey(key, keyCode);
   return { ok: true, method: "keyboard", key };
 }

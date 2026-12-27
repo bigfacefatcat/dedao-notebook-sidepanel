@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "DeepScribe — 得到伴读导出（Dedao2PDF）",
   "short_name": "DeepScribe",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "专为得到网页版（dedao.cn）打造的个人学习伴读与紧凑型 PDF / Markdown 导出侧边栏，支持断点续采、原图无损保留与 DeepSeek / Apple Vision 辅助整理，方便导入 NotebookLM 深度学习。",
   "permissions": [
     "sidePanel",
