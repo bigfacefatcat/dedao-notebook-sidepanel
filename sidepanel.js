@@ -848,7 +848,16 @@
           setStatus(retryHints[consecutiveDupes - 1] || "正在重试翻页...");
         } else {
           consecutiveDupes = 0;
-          setStatus(`已稳态采集第 ${res.record.pageNumber} 页（累计 ${formatMB(state.pages.reduce((s, p) => s + p.byteLength, 0))}），准备翻页...`);
+          const totalSizeStr = formatMB(state.pages.reduce((s, p) => s + p.byteLength, 0));
+
+          // C-PROG-2: Save-Before-Stop — once the saved page reaches 100%, stop immediately without another page turn
+          const latestProgress = (res.record && res.record.progressText) || (state.meta && state.meta.progressText) || "";
+          if (DeepScribeCore.isProgressComplete(latestProgress)) {
+            setStatus(`阅读进度已达 100%（共采集 ${state.pages.length} 页 · ${totalSizeStr}），已自动停止采集！`);
+            break;
+          }
+
+          setStatus(`已稳态采集第 ${res.record.pageNumber} 页（累计 ${totalSizeStr}），准备翻页...`);
         }
 
         if (state.stopRequested) break;

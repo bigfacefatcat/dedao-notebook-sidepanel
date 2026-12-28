@@ -30,3 +30,8 @@ Every release (`scripts/package_release.py` and GitHub Actions `release.yml`) is
 - **`C-TURN-2` (Single-Frame Turn)**: Page turn executes on the top frame first (`allFrames: false`) and NEVER broadcasts to multiple frames simultaneously.
 - **`C-TURN-3` (Single-Action Turn)**: Each turn triggers at most ONE navigation action (1 button click OR 1 keydown OR 1 scroll OR 1 edge click).
 
+## 6. Reading Progress 100% Auto-Stop (`lib/capture-core.js`, `sidepanel.js`)
+- **`C-PROG-1` (Exact Completion Parsing)**: `isProgressComplete(progressText)` returns `true` for `100%` / `100.0%` / `N/N` (`N > 0 && cur >= total`) and `false` for `< 100%`, `10%`, `0/0`, empty, or `null`.
+- **`C-PROG-2` (Save-Before-Stop)**: When a captured page reports 100% progress, it MUST be saved first, and auto-capture MUST stop immediately afterward without dispatching any further page turns.
+
+

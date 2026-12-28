@@ -228,4 +228,32 @@ function paintRect(buf, w, x0, y0, x1, y1, color = [30, 30, 30, 255]) {
   );
 }
 
-console.log("[PASS] All 17 DeepScribe contract falsification checks passed!");
+// =============================================================================
+// 7. C-PROG-1 & C-PROG-2: Reading Progress 100% Auto-Stop
+// =============================================================================
+{
+  // Positive completion cases
+  assert.equal(Core.isProgressComplete("100%"), true, "C-PROG-1: 100% must trigger stop");
+  assert.equal(Core.isProgressComplete("100.0%"), true, "C-PROG-1: 100.0% must trigger stop");
+  assert.equal(Core.isProgressComplete("已读 100%"), true, "C-PROG-1: prefixed 100% must trigger stop");
+  assert.equal(Core.isProgressComplete("72 / 72"), true, "C-PROG-1: 72 / 72 must trigger stop");
+  assert.equal(Core.isProgressComplete("200/200"), true, "C-PROG-1: 200/200 must trigger stop");
+
+  // Negative / boundary falsification cases
+  assert.equal(Core.isProgressComplete("99%"), false, "C-PROG-1: 99% must NOT stop");
+  assert.equal(Core.isProgressComplete("99.9%"), false, "C-PROG-1: 99.9% must NOT stop");
+  assert.equal(Core.isProgressComplete("10%"), false, "C-PROG-1: 10% must NOT stop");
+  assert.equal(Core.isProgressComplete("0%"), false, "C-PROG-1: 0% must NOT stop");
+  assert.equal(Core.isProgressComplete("71 / 72"), false, "C-PROG-1: 71/72 must NOT stop");
+  assert.equal(Core.isProgressComplete("0/0"), false, "C-PROG-1: 0/0 must NOT stop");
+  assert.equal(Core.isProgressComplete(""), false, "C-PROG-1: empty string must NOT stop");
+  assert.equal(Core.isProgressComplete(null), false, "C-PROG-1: null must NOT stop");
+
+  // C-PROG-2: sidepanel.js must invoke isProgressComplete after saving record and before turning page
+  const spSrc = fs.readFileSync(path.join(ROOT, "sidepanel.js"), "utf-8");
+  const progIdx = spSrc.indexOf("DeepScribeCore.isProgressComplete");
+  const turnIdx = spSrc.indexOf("BG_TURN_PAGE_ALL_FRAMES");
+  assert.ok(progIdx > 0 && turnIdx > progIdx, "C-PROG-2: 100% check must run after save and BEFORE next page turn");
+}
+
+console.log("[PASS] All 31 DeepScribe contract falsification checks passed!");
