@@ -24,3 +24,9 @@ Every release (`scripts/package_release.py` and GitHub Actions `release.yml`) is
 - **`C-PDF-1`**: Output starts with `%PDF-1.4\n`, embeds JPEG via `/DCTDecode`, encodes Unicode titles as UTF-16BE `<FEFF...>`, ends with `%%EOF`.
 - **`C-PDF-2`**: `splitIntoVolumes` conserves total page count and respects both page-count and byte-budget limits.
 - **`C-REL-1`**: Every `manifest.json` and `sidepanel.html` referenced script/asset exists and is included in `STORE_FILES`; `package_release.py` runs all contract & PDF tests and fails hard if any check fails.
+
+## 5. Page-Turn Single-Dispatch Invariants (`background.js`, `content.js`, `lib/capture-core.js`)
+- **`C-TURN-1` (No Bubble-Amplified Multi-Fire)**: Dispatching a navigation key (`ArrowRight` / `ArrowLeft` / `PageDown`) MUST deliver **strictly 1** `keydown` event to `document` and **strictly 1** `keydown` event to `window` (never dispatching the same bubbling event separately on `activeElement`, `document`, and `window`).
+- **`C-TURN-2` (Single-Frame Turn)**: Page turn executes on the top frame first (`allFrames: false`) and NEVER broadcasts to multiple frames simultaneously.
+- **`C-TURN-3` (Single-Action Turn)**: Each turn triggers at most ONE navigation action (1 button click OR 1 keydown OR 1 scroll OR 1 edge click).
+

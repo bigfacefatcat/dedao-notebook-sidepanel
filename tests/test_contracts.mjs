@@ -201,4 +201,31 @@ function paintRect(buf, w, x0, y0, x1, y1, color = [30, 30, 30, 255]) {
   }
 }
 
-console.log("[PASS] All 14 DeepScribe contract falsification checks passed!");
+// =============================================================================
+// 6. C-TURN-1 & C-TURN-2: Page-Turn Single-Dispatch & Single-Frame Invariants
+// =============================================================================
+{
+  const bgSrc = fs.readFileSync(path.join(ROOT, "background.js"), "utf-8");
+  const contentSrc = fs.readFileSync(path.join(ROOT, "content.js"), "utf-8");
+
+  // C-TURN-1: Neither background.js nor content.js may dispatch the same bubbling keydown
+  // separately on activeElement + document + window (which causes 2x-3x page skips!)
+  assert.ok(
+    !bgSrc.includes("document.dispatchEvent(downEv)") && !bgSrc.includes("window.dispatchEvent(downEv)"),
+    "C-TURN-1: background.js must NOT multi-dispatch bubbling keydown to document/window"
+  );
+  assert.ok(
+    !contentSrc.includes("document.dispatchEvent(downEv)") && !contentSrc.includes("window.dispatchEvent(downEv)"),
+    "C-TURN-1: content.js must NOT multi-dispatch bubbling keydown to document/window"
+  );
+
+  // C-TURN-2: BG_TURN_PAGE_ALL_FRAMES must target top frame only (allFrames: false)
+  const turnBlockMatch = bgSrc.match(/BG_TURN_PAGE_ALL_FRAMES[\s\S]{0,600}/);
+  assert.ok(turnBlockMatch, "C-TURN-2: BG_TURN_PAGE_ALL_FRAMES handler must exist");
+  assert.ok(
+    turnBlockMatch[0].includes("allFrames: false"),
+    "C-TURN-2: page turn must execute on top frame only (allFrames: false) to avoid multi-frame double flips"
+  );
+}
+
+console.log("[PASS] All 17 DeepScribe contract falsification checks passed!");

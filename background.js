@@ -324,12 +324,14 @@ function turnPageInMainWorld(direction, level) {
   }
 
   function sendKey(k, code) {
+    // C-TURN-1: Dispatch strictly ONCE on a single target with bubbles: true.
+    // Bubbling naturally delivers it once to document and once to window;
+    // dispatching again on document/window would double/triple-skip pages!
+    const target = document.activeElement || document.body || document;
     const downEv = new KeyboardEvent("keydown", { key: k, code: k, keyCode: code, which: code, bubbles: true, cancelable: true });
     const upEv = new KeyboardEvent("keyup", { key: k, code: k, keyCode: code, which: code, bubbles: true, cancelable: true });
-    (document.activeElement || document.body || document).dispatchEvent(downEv);
-    document.dispatchEvent(downEv);
-    window.dispatchEvent(downEv);
-    (document.activeElement || document.body || document).dispatchEvent(upEv);
+    target.dispatchEvent(downEv);
+    target.dispatchEvent(upEv);
   }
 
   function tryScrollDown() {
@@ -463,13 +465,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === "BG_TURN_PAGE_ALL_FRAMES") {
     (async () => {
       try {
+        // C-TURN-2: Execute strictly on top frame (allFrames: false) so child iframes
+        // cannot trigger a second page turn on the same step.
         const results = await chrome.scripting.executeScript({
-          target: { tabId: msg.tabId, allFrames: true },
+          target: { tabId: msg.tabId, allFrames: false },
           world: "MAIN",
           func: turnPageInMainWorld,
           args: [msg.direction || "next", msg.level || 0],
         });
-        sendResponse({ ok: true, frames: (results || []).length });
+        sendResponse({ ok: true, frames: (results || []).length, result: results && results[0] && results[0].result });
       } catch (err) {
         sendResponse({ ok: false, error: err.message || String(err) });
       }

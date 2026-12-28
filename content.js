@@ -706,8 +706,6 @@
       cancelable: true,
     });
     target.dispatchEvent(downEv);
-    document.dispatchEvent(downEv);
-    window.dispatchEvent(downEv);
     target.dispatchEvent(upEv);
 
     return { ok: true, method: "keyboard", key };
